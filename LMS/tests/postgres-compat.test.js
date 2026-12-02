@@ -78,6 +78,13 @@ test('types work used directly or called with a length', () => {
     assert.equal(sql.NVarChar.cast, null);
 });
 
+test('pool.transaction() gives a new Transaction on that pool, like mssql', () => {
+    const pool = new sql.ConnectionPool('postgres://unused');
+    const tx = pool.transaction();
+    assert.ok(tx instanceof sql.Transaction);
+    assert.notEqual(pool.transaction(), tx, 'a new one each time');
+});
+
 test('a parameter cannot be declared twice', () => {
     const request = new sql.Request(new sql.ConnectionPool('postgres://unused'));
     request.input('a', sql.Int, 1);

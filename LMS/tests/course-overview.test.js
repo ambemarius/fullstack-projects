@@ -31,18 +31,19 @@ test('course overview: administrator-only, validated, and not swallowed by the /
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.deepEqual([body.data.yearId, body.data.term, body.data.courses.length], [5, 'Second', 1]);
-    assert.deepEqual(seen.at(-1), { year: 5, term: 'Second' });
+    assert.deepEqual(seen.at(-1), { year: 5, term: 'Second', no: false });
 });
 
 test('overview counts marks only for enrolled students and uses the same class roster as mark sheets', () => {
     const model = fs.readFileSync(path.join(__dirname, '../model/Academic/classSubjectStudent.js'), 'utf8');
     const overview = model.slice(model.indexOf('async overview('));
-    assert.match(overview, /isWithdrawn = 0 AND \(academicYearId IS NULL OR academicYearId = @year\)/);
+    // Same rules as before the PostgreSQL conversion; columns are now quoted and the flag is the sql.Bit input @no (false).
+    assert.match(overview, /"isWithdrawn" = @no AND \("academicYearId" IS NULL OR "academicYearId" = @year\)/);
     assert.match(overview, /JOIN enrolled e ON e\.class_subject_id = ss\.class_subject_id AND e\.student_id = ss\.student_id/);
-    assert.match(overview, /AS marksNotEnrolled/);
+    assert.match(overview, /AS "marksNotEnrolled"/);
     // Course review lists students with no recorded year too (they could never be enrolled before).
     const unenrolled = model.slice(model.indexOf('async getUnenrolled('), model.indexOf('async isEnrolled('));
-    assert.match(unenrolled, /\(s\.academicYearId IS NULL OR s\.academicYearId = @academicYearId\)/);
+    assert.match(unenrolled, /\(s\."academicYearId" IS NULL OR s\."academicYearId" = @academicYearId\)/);
 });
 
 test('course review offers an all-courses view; report cards print a whole class or one student', () => {

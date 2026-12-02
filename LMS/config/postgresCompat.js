@@ -254,6 +254,8 @@ class ConnectionPool {
         return this._pool.connect();
     }
     request() { return new Request(this); }
+    // mssql's pool.transaction(): a new, not yet begun Transaction on this pool.
+    transaction() { return new Transaction(this); }
     query(text) { return this.request().query(text); }
 }
 

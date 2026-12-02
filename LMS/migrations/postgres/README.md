@@ -75,6 +75,13 @@ offers the same API as `mssql` (`sql.Int`, `pool.request().input(...).query(...)
   `DO $$ … $$` block. An `@name` that is not an input is refused before it reaches the database.
 - **Batches still work**: statements separated by `;` run in order on one connection; each `SELECT`
   (or `… RETURNING`) adds a recordset.
+- **Transactions**: `new sql.Transaction(pool)` and `pool.transaction()` both work. One difference: after a
+  failed statement, PostgreSQL refuses every further statement in the transaction until it is rolled back,
+  where SQL Server carries on. Code that catches an error inside a transaction and keeps using it (for example
+  "table missing, carry on") must roll back first, or check before writing.
+- **A T-SQL batch with variables** (`DECLARE @old …; MERGE …; IF @old <> @new INSERT …`) becomes separate
+  statements driven from JS, all on the caller's transaction (see `upsertScore` in
+  `model/Academic/subjectScore.js`).
 - **`THROW 50nnn, 'message', 1`** becomes `RAISE EXCEPTION 'message' USING ERRCODE = 'KDnnn';`
   (inside `DO $$ … $$` or a function). The error then has `err.number === 50nnn`, as before.
 - **Error numbers kept:** 2627 duplicate key, 547 foreign key or check, 1205 deadlock or serialization

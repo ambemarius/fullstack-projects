@@ -1,17 +1,22 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 /**
  * One result per student per exam. Results stay hidden from students until
- * isPublished = 1 (use getPublishedForStudent to honour that gate).
+ * isPublished is true (use getPublishedForStudent to honour that gate).
  *
  * Note: subjectId is also reachable through the exam (exams.subjectId); it is
  * stored here as the user requested for direct, per-subject result lookups.
+ *
+ * SQL runs on SQL Server and PostgreSQL: camelCase columns are quoted, flags set and compared with sql.Bit inputs.
  */
 const ExamResultModel = {
+    // Legacy SQL Server DDL: on PostgreSQL the table comes from migrations/postgres (001).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'exam_results')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'exam_results') -- portable-sql: ignore
             CREATE TABLE exam_results (
                 id          INT IDENTITY(1,1) PRIMARY KEY,
                 studentId   INT NOT NULL,
@@ -47,13 +52,9 @@ const ExamResultModel = {
             .input('status', sql.NVarChar(10), status)
             .input('remarks', sql.NVarChar(20), remarks)
             .input('position', sql.Int, position)
-            .query(`
-                INSERT INTO exam_results
-                    (studentId, examId, subjectId, score, passmark, grade, status, remarks, position)
-                OUTPUT INSERTED.*
-                VALUES
-                    (@studentId, @examId, @subjectId, @score, @passmark, @grade, @status, @remarks, @position)
-            `);
+            .query(insertReturning(
+                'INSERT INTO exam_results ("studentId", "examId", "subjectId", score, passmark, grade, status, remarks, position)',
+                'VALUES (@studentId, @examId, @subjectId, @score, @passmark, @grade, @status, @remarks, @position)'));
         return result.recordset[0];
     },
 
@@ -62,7 +63,8 @@ const ExamResultModel = {
         await poolConnect;
         await pool.request()
             .input('examId', sql.Int, examId)
-            .query('UPDATE exam_results SET isPublished = 1 WHERE examId = @examId');
+            .input('yes', sql.Bit, true)
+            .query('UPDATE exam_results SET "isPublished" = @yes WHERE "examId" = @examId');
     },
 
     // Hide an exam's results from students again.
@@ -70,7 +72,8 @@ const ExamResultModel = {
         await poolConnect;
         await pool.request()
             .input('examId', sql.Int, examId)
-            .query('UPDATE exam_results SET isPublished = 0 WHERE examId = @examId');
+            .input('no', sql.Bit, false)
+            .query('UPDATE exam_results SET "isPublished" = @no WHERE "examId" = @examId');
     },
 
     // Has a student already got a result for this exam?
@@ -79,7 +82,7 @@ const ExamResultModel = {
         const result = await pool.request()
             .input('studentId', sql.Int, studentId)
             .input('examId', sql.Int, examId)
-            .query('SELECT * FROM exam_results WHERE studentId = @studentId AND examId = @examId');
+            .query('SELECT * FROM exam_results WHERE "studentId" = @studentId AND "examId" = @examId');
         return result.recordset[0] || null;
     },
 
@@ -88,20 +91,21 @@ const ExamResultModel = {
         await poolConnect;
         const result = await pool.request()
             .input('studentId', sql.Int, studentId)
+            .input('yes', sql.Bit, true)
             .query(`
                 SELECT * FROM exam_results
-                WHERE studentId = @studentId AND isPublished = 1
-                ORDER BY createdAt DESC
+                WHERE "studentId" = @studentId AND "isPublished" = @yes
+                ORDER BY "createdAt" DESC
             `);
         return result.recordset;
     },
 
-    // Staff-facing: all results for an exam, published or not.
+    // Staff-facing: all results for an exam, published or not. Unranked results first, as SQL Server sorts NULLs.
     async getByExam(examId) {
         await poolConnect;
         const result = await pool.request()
             .input('examId', sql.Int, examId)
-            .query('SELECT * FROM exam_results WHERE examId = @examId ORDER BY position, score DESC');
+            .query('SELECT * FROM exam_results WHERE "examId" = @examId ORDER BY CASE WHEN position IS NULL THEN 0 ELSE 1 END, position, score DESC');
         return result.recordset;
     },
 
