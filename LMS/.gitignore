@@ -11,5 +11,8 @@ coverage/
 backups/
 test-results/private/
 
+# The repository root ignores *.sql except LMS/migrations/*.sql; keep the PostgreSQL migrations too.
+!migrations/postgres/*.sql
+
 # Private uploads (served via authenticated /files route)
 uploads/
