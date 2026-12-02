@@ -37,6 +37,12 @@ test('upsert on PostgreSQL is INSERT … ON CONFLICT … DO UPDATE', () => {
         + 'ON CONFLICT (school_id, academic_year_id, term) DO UPDATE SET reopening_date = @date');
 });
 
+test('row locks: a table hint on SQL Server, FOR UPDATE on PostgreSQL', () => {
+    const lock = d => `SELECT id FROM staff_duties ${d.UPDLOCK} WHERE id = @id ${d.FOR_UPDATE}`.replace(/\s+/g, ' ').trim();
+    assert.equal(lock(dialectFor('mssql')), 'SELECT id FROM staff_duties WITH (UPDLOCK) WHERE id = @id');
+    assert.equal(lock(dialectFor('postgres')), 'SELECT id FROM staff_duties WHERE id = @id FOR UPDATE');
+});
+
 test('insertReturning and rowsChanged', () => {
     assert.equal(squash(dialectFor('mssql').insertReturning('INSERT INTO t (a)', 'VALUES (@a)', ['id', '"createdAt"'])),
         'INSERT INTO t (a) OUTPUT INSERTED.id, INSERTED."createdAt" VALUES (@a)');

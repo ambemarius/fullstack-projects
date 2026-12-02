@@ -1,4 +1,7 @@
 const { sql, pool, poolConnect } = require('../../config/database');
+const { insertReturning, rowsChanged, UPDLOCK, FOR_UPDATE } = require('../../config/sqlDialect');
+// SQL runs on SQL Server and PostgreSQL: camelCase aliases quoted, CONCAT labels, row locks with UPDLOCK / FOR_UPDATE,
+// times passed from JS, new ids with insertReturning(), rowsAffected instead of @@ROWCOUNT.
 
 const DUTIES = {
     bursar: 'Bursar',
@@ -14,8 +17,8 @@ const conflict = message => Object.assign(new Error(message), { statusCode: 409 
 const notFound = message => Object.assign(new Error(message), { statusCode: 404 });
 
 const PERSON_SQL = `
-    CASE d.staff_type WHEN 'teacher' THEN t.name WHEN 'auxiliary' THEN x.name ELSE a.name END AS staffName,
-    CASE d.staff_type WHEN 'teacher' THEN t.email WHEN 'auxiliary' THEN x.email ELSE a.email END AS staffEmail`;
+    CASE d.staff_type WHEN 'teacher' THEN t.name WHEN 'auxiliary' THEN x.name ELSE a.name END AS "staffName",
+    CASE d.staff_type WHEN 'teacher' THEN t.email WHEN 'auxiliary' THEN x.email ELSE a.email END AS "staffEmail"`;
 const PERSON_JOINS = `
     LEFT JOIN teachers t ON d.staff_type = 'teacher' AND t.id = d.staff_id
     LEFT JOIN auxiliary_staff x ON d.staff_type = 'auxiliary' AND x.id = d.staff_id
@@ -33,9 +36,10 @@ const StaffDutyModel = {
             const result = await pool.request()
                 .input('type', sql.NVarChar(20), staffType)
                 .input('id', sql.Int, staffId)
-                .query(`SELECT TOP 1 d.id AS dutyId, dd.subject_id AS subjectId, s.name AS subjectName, dd.section
+                .query(`SELECT d.id AS "dutyId", dd.subject_id AS "subjectId", s.name AS "subjectName", dd.section
                         FROM staff_duties d JOIN staff_duty_departments dd ON dd.duty_id = d.id JOIN subjects s ON s.id = dd.subject_id
-                        WHERE d.staff_type = @type AND d.staff_id = @id AND d.duty = 'head_of_department' AND d.revoked_at IS NULL`);
+                        WHERE d.staff_type = @type AND d.staff_id = @id AND d.duty = 'head_of_department' AND d.revoked_at IS NULL
+                        ORDER BY d.id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY`);
             return result.recordset[0] || null;
         } catch (err) {
             if (err.number === 208) return null; // migration 019 not applied yet
@@ -48,7 +52,7 @@ const StaffDutyModel = {
         await poolConnect;
         try {
             const result = await pool.request().query(`
-                SELECT dd.duty_id, dd.subject_id AS subjectId, s.name AS subjectName, dd.section
+                SELECT dd.duty_id, dd.subject_id AS "subjectId", s.name AS "subjectName", dd.section
                 FROM staff_duty_departments dd JOIN subjects s ON s.id = dd.subject_id
                 JOIN staff_duties d ON d.id = dd.duty_id AND d.revoked_at IS NULL`);
             return new Map(result.recordset.map(r => [r.duty_id, { subjectId: r.subjectId, subjectName: r.subjectName, section: r.section }]));
@@ -69,7 +73,7 @@ const StaffDutyModel = {
         await tx.begin();
         try {
             const req = () => new sql.Request(tx);
-            const duty = (await req().input('id', sql.Int, dutyId).query('SELECT id, duty FROM staff_duties WITH (UPDLOCK) WHERE id = @id AND revoked_at IS NULL')).recordset[0];
+            const duty = (await req().input('id', sql.Int, dutyId).query(`SELECT id, duty FROM staff_duties ${UPDLOCK} WHERE id = @id AND revoked_at IS NULL ${FOR_UPDATE}`)).recordset[0];
             if (!duty) throw notFound('Duty not found or already removed');
             if (duty.duty !== 'head_of_department') throw Object.assign(new Error('Only a head of department covers a subject'), { statusCode: 422 });
             if (!(await req().input('s', sql.Int, subject).query('SELECT id FROM subjects WHERE id = @s')).recordset.length) throw notFound('That subject does not exist');
@@ -88,10 +92,10 @@ const StaffDutyModel = {
     async listActive() {
         await poolConnect;
         const result = await pool.request().query(`
-            SELECT d.id, d.staff_type AS staffType, d.staff_id AS staffId, d.duty, d.granted_at AS grantedAt, ${PERSON_SQL}
+            SELECT d.id, d.staff_type AS "staffType", d.staff_id AS "staffId", d.duty, d.granted_at AS "grantedAt", ${PERSON_SQL}
             FROM staff_duties d ${PERSON_JOINS}
             WHERE d.revoked_at IS NULL
-            ORDER BY d.duty, staffName`);
+            ORDER BY d.duty, "staffName"`);
         return result.recordset;
     },
 
@@ -118,7 +122,7 @@ const StaffDutyModel = {
         await poolConnect;
         try {
             const result = await pool.request().query(`
-                SELECT dc.duty_id, c.id, c.section + ' — ' + c.name + COALESCE(' (' + NULLIF(c.stream, 'Normal') + ')', '') AS label
+                SELECT dc.duty_id, c.id, CONCAT(c.section, ' — ', c.name, CASE WHEN c.stream IS NULL OR c.stream = 'Normal' THEN '' ELSE CONCAT(' (', c.stream, ')') END) AS label
                 FROM staff_duty_classes dc JOIN classes c ON c.id = dc.class_id
                 JOIN staff_duties d ON d.id = dc.duty_id AND d.revoked_at IS NULL
                 ORDER BY c.section, c.rank, c.name`);
@@ -140,7 +144,7 @@ const StaffDutyModel = {
         await tx.begin();
         try {
             const req = () => new sql.Request(tx);
-            const duty = (await req().input('id', sql.Int, dutyId).query('SELECT id, duty FROM staff_duties WITH (UPDLOCK) WHERE id = @id AND revoked_at IS NULL')).recordset[0];
+            const duty = (await req().input('id', sql.Int, dutyId).query(`SELECT id, duty FROM staff_duties ${UPDLOCK} WHERE id = @id AND revoked_at IS NULL ${FOR_UPDATE}`)).recordset[0];
             if (!duty) throw notFound('Duty not found or already removed');
             if (duty.duty !== 'discipline_master') throw Object.assign(new Error('Only a discipline master looks after classes'), { statusCode: 422 });
             if (ids.length) {
@@ -184,8 +188,7 @@ const StaffDutyModel = {
                 .input('id', sql.Int, staffId)
                 .input('duty', sql.NVarChar(30), duty)
                 .input('admin', sql.Int, adminId)
-                .query(`INSERT INTO staff_duties (staff_type, staff_id, duty, granted_by_admin_id)
-                        OUTPUT INSERTED.id VALUES (@type, @id, @duty, @admin)`);
+                .query(insertReturning('INSERT INTO staff_duties (staff_type, staff_id, duty, granted_by_admin_id)', 'VALUES (@type, @id, @duty, @admin)', ['id']));
             return result.recordset[0].id;
         } catch (err) {
             if (err.number === 2601 || err.number === 2627) throw conflict('This person already has that duty');
@@ -198,9 +201,10 @@ const StaffDutyModel = {
         const result = await pool.request()
             .input('id', sql.Int, id)
             .input('admin', sql.Int, adminId)
-            .query(`UPDATE staff_duties SET revoked_at = SYSUTCDATETIME(), revoked_by_admin_id = @admin
-                    WHERE id = @id AND revoked_at IS NULL; SELECT @@ROWCOUNT AS changed;`);
-        if (!result.recordset[0].changed) throw notFound('Duty not found or already removed');
+            .input('now', sql.DateTime2, new Date())
+            .query(`UPDATE staff_duties SET revoked_at = @now, revoked_by_admin_id = @admin
+                    WHERE id = @id AND revoked_at IS NULL`);
+        if (!rowsChanged(result)) throw notFound('Duty not found or already removed');
     },
 
     async revokeAllFor(staffType, staffId, adminId) {
@@ -209,7 +213,8 @@ const StaffDutyModel = {
             .input('type', sql.NVarChar(20), staffType)
             .input('id', sql.Int, staffId)
             .input('admin', sql.Int, adminId)
-            .query(`UPDATE staff_duties SET revoked_at = SYSUTCDATETIME(), revoked_by_admin_id = @admin
+            .input('now', sql.DateTime2, new Date())
+            .query(`UPDATE staff_duties SET revoked_at = @now, revoked_by_admin_id = @admin
                     WHERE staff_type = @type AND staff_id = @id AND revoked_at IS NULL`);
     },
 };

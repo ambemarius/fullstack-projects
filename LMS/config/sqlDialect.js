@@ -29,7 +29,14 @@ function upsert(table, keys, values, update) {
         WHEN NOT MATCHED THEN INSERT (${columns.join(', ')}) VALUES (${list});`;
 }
 
+// Lock the rows a transaction reads so another one cannot change them first:
+//   SQL Server  SELECT … FROM t ${UPDLOCK} WHERE …            (table hint after the table name)
+//   PostgreSQL  SELECT … FROM t WHERE … ${FOR_UPDATE}          (clause at the end of the SELECT)
+// Use both in the same statement; each is empty on the other engine.
+const UPDLOCK = engine === 'postgres' ? '' : 'WITH (UPDLOCK)'; // portable-sql: ignore (SQL Server branch)
+const FOR_UPDATE = engine === 'postgres' ? 'FOR UPDATE' : '';
+
 // Total rows changed by every statement of a query result (DELETE / UPDATE success checks).
 const rowsChanged = result => (result.rowsAffected || []).reduce((sum, n) => sum + n, 0);
 
-module.exports = { engine, insertReturning, upsert, rowsChanged };
+module.exports = { engine, insertReturning, upsert, rowsChanged, UPDLOCK, FOR_UPDATE };
