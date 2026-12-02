@@ -90,7 +90,12 @@ function checkFile(file, names) {
     const hasReturning = /\bRETURNING\b/.test(source);
     const camelRe = new RegExp(`(?<![@"\\w.$])(?:\\w+\\.)?(${[...names.camel].join('|')})\\b(?!")`, 'g');
     const boolRe = new RegExp(`(?<![@"\\w])"?(${[...names.booleans].join('|')})"?\\s*(=|<>|!=)\\s*[01]\\b`, 'g');
+    const aliasKeywords = /^(AS|FROM|JOIN|INTO|UPDATE|TABLE|BY|ON|AND|OR|WHERE|SELECT|DISTINCT|SET|IN|NOT|EXISTS|THEN|ELSE|WHEN|END|CASE|IS|NULL|LIKE|VALUES|WITH|UNION|ALL|ASC|DESC)$/i;
     for (const lit of literals(source)) {
+        // Lock hints are often kept in their own string ('WITH (UPDLOCK, HOLDLOCK)'), with no other SQL around them.
+        if (/\b(UPDLOCK|HOLDLOCK)\b/i.test(lit.text) && !looksLikeSql(lit.text) && !(lines[lit.line - 1] || '').includes('portable-sql: ignore')) {
+            problems.push({ line: lit.line, message: 'lock hint: use SELECT … FOR UPDATE on PostgreSQL' });
+        }
         if (!looksLikeSql(lit.text)) continue;
         // The marker inside the SQL itself (as an SQL comment) skips that whole statement, e.g. legacy DDL.
         if (lit.text.includes('portable-sql: ignore')) continue;
@@ -104,6 +109,10 @@ function checkFile(file, names) {
             // Aliases too: PostgreSQL returns AS staffType as "stafftype".
             for (const m of text.matchAll(/\bAS\s+([a-z]+[A-Z][A-Za-z0-9]*)\b(?!")/g)) {
                 if (!names.camel.has(m[1])) add(`unquoted camelCase alias ${m[1]}: write AS "${m[1]}"`);
+            }
+            // Aliases written without AS: "cs.id csId," or "t.name classMaster FROM".
+            for (const m of text.matchAll(/([\w.)'"]+)\s+([a-z]+[A-Z][A-Za-z0-9]*)\b(?![".(])(?=\s*(,|$|FROM\b))/g)) {
+                if (!aliasKeywords.test(m[1])) add(`unquoted camelCase alias ${m[2]} (no AS): write AS "${m[2]}"`);
             }
             for (const m of text.matchAll(boolRe)) add(`boolean ${m[1]} compared with 0/1: use a sql.Bit input (@yes / @no)`);
         });

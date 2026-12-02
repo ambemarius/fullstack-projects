@@ -1,4 +1,5 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 /**
  * Cameroon administrative locations: Region -> Division -> Subdivision.
@@ -110,17 +111,19 @@ const CAMEROON = [
 ];
 
 const LocationModel = {
+    // Legacy SQL Server DDL: on PostgreSQL the tables come from migrations/postgres (001).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'regions')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'regions') -- portable-sql: ignore
             CREATE TABLE regions (
                 id   INT IDENTITY(1,1) PRIMARY KEY,
                 name NVARCHAR(60) NOT NULL UNIQUE
             );
         `);
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'divisions')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'divisions') -- portable-sql: ignore
             CREATE TABLE divisions (
                 id        INT IDENTITY(1,1) PRIMARY KEY,
                 name      NVARCHAR(80) NOT NULL,
@@ -130,7 +133,7 @@ const LocationModel = {
             );
         `);
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'subdivisions')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'subdivisions') -- portable-sql: ignore
             CREATE TABLE subdivisions (
                 id          INT IDENTITY(1,1) PRIMARY KEY,
                 name        NVARCHAR(80) NOT NULL,
@@ -151,7 +154,7 @@ const LocationModel = {
         for (const r of CAMEROON) {
             const regRes = await pool.request()
                 .input('name', sql.NVarChar(60), r.region)
-                .query('INSERT INTO regions (name) OUTPUT INSERTED.id VALUES (@name)');
+                .query(insertReturning('INSERT INTO regions (name)', 'VALUES (@name)', ['id']));
             const regionId = regRes.recordset[0].id;
             regions++;
 
@@ -159,7 +162,7 @@ const LocationModel = {
                 const divRes = await pool.request()
                     .input('name', sql.NVarChar(80), d.division)
                     .input('regionId', sql.Int, regionId)
-                    .query('INSERT INTO divisions (name, region_id) OUTPUT INSERTED.id VALUES (@name, @regionId)');
+                    .query(insertReturning('INSERT INTO divisions (name, region_id)', 'VALUES (@name, @regionId)', ['id']));
                 const divisionId = divRes.recordset[0].id;
                 divisions++;
 

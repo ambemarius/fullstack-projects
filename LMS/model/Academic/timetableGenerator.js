@@ -9,7 +9,12 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning, rowsChanged } = require('../../config/sqlDialect');
+// SQL runs on SQL Server and PostgreSQL. Concurrent applies: SQL Server locks the term's rows (UPDLOCK, HOLDLOCK) inside
+// the SERIALIZABLE transaction; PostgreSQL's SERIALIZABLE makes the later transaction fail with a serialization error,
+// which the driver reports as 1205, answered below as "changed at the same time".
+const APPLY_LOCK = engine === 'postgres' ? '' : 'WITH (UPDLOCK, HOLDLOCK)'; // portable-sql: ignore (SQL Server branch)
 const { buildTimetable } = require('../../utils/timetableScheduler');
 
 const TERMS = ['First', 'Second', 'Third'];
@@ -29,11 +34,11 @@ function parseOptions({ yearId, term, study } = {}) {
 async function loadSchedulerInput(query, yearId) {
     const year = (await query('SELECT id, name FROM academic_years WHERE id = @year', { year: [sql.Int, yearId] })).recordset[0];
     if (!year) throw fail(404, 'Academic year not found.');
-    const periods = (await query('SELECT id, start_time, end_time FROM time_slots WHERE is_break = 0 ORDER BY sort_order')).recordset
+    const periods = (await query('SELECT id, start_time, end_time FROM time_slots WHERE is_break = @no ORDER BY sort_order', { no: [sql.Bit, false] })).recordset
         .map(s => ({ slotId: s.id, label: `${s.start_time}-${s.end_time}`, start: s.start_time, end: s.end_time }));
     // Only class subjects allocated for this year; inactive assignments and teachers are left out.
     const rows = (await query(`
-        SELECT c.id AS class_id, c.section, LTRIM(c.name + ISNULL(' ' + c.stream, '')) AS class_name,
+        SELECT c.id AS class_id, c.section, CONCAT(c.name, CASE WHEN c.stream IS NULL THEN '' ELSE CONCAT(' ', c.stream) END) AS class_name,
                s.id AS subject_id, s.name AS subject, a.periods_week,
                t.id AS teacher_id, t.name AS teacher
         FROM class_subjects cs
@@ -69,11 +74,16 @@ function defaultSaveBackup(name, data) {
 }
 
 function createTimetableGenerator({ beginTransaction = defaultTransaction, read = defaultRead, saveBackup = defaultSaveBackup, clock = () => new Date() } = {}) {
-    const existingState = async (query, { yearId, term }, lock = '') => (await query(`
-        SELECT COUNT(*) AS lessons, ISNULL(MAX(id), 0) AS maxId,
-               ISNULL(CHECKSUM_AGG(CHECKSUM(id, class_id, subject_id, teacher_id, day_of_week, time_slot_id)), 0) AS checksum
-        FROM timetables ${lock} WHERE academic_year_id = @year AND academic_term = @term`,
-    { year: [sql.Int, yearId], term: [sql.NVarChar(10), term] })).recordset[0];
+    // The term's current lessons, summarised for the preview fingerprint: count, highest id and a hash of every row
+    // (computed here; SQL Server's CHECKSUM_AGG has no PostgreSQL equivalent, and a SHA-256 cannot collide by accident).
+    const existingState = async (query, { yearId, term }, lock = '') => {
+        const rows = (await query(`SELECT id, class_id, subject_id, teacher_id, day_of_week, time_slot_id
+            FROM timetables ${lock} WHERE academic_year_id = @year AND academic_term = @term ORDER BY id`,
+        { year: [sql.Int, yearId], term: [sql.NVarChar(10), term] })).recordset;
+        const checksum = crypto.createHash('sha256')
+            .update(JSON.stringify(rows.map(r => [r.id, r.class_id, r.subject_id, r.teacher_id, r.day_of_week, r.time_slot_id]))).digest('hex').slice(0, 16);
+        return { lessons: rows.length, maxId: rows.length ? rows[rows.length - 1].id : 0, checksum };
+    };
 
     function fingerprint(input, existing, opts) {
         return crypto.createHash('sha256')
@@ -133,7 +143,7 @@ function createTimetableGenerator({ beginTransaction = defaultTransaction, read 
         };
         const scope = { year: [sql.Int, opts.yearId], term: [sql.NVarChar(10), opts.term] };
         try {
-            const built = await build(query, { ...opts, lock: 'WITH (UPDLOCK, HOLDLOCK)' });
+            const built = await build(query, { ...opts, lock: APPLY_LOCK });
             if (built.fingerprint !== options.fingerprint) throw fail(409, 'The timetable, allocations or teacher assignments changed since the preview. Preview again before applying.');
             const { result } = built;
             if (!result.validation.valid) throw fail(500, 'The generated timetable failed validation. Nothing was changed.');
@@ -154,15 +164,15 @@ function createTimetableGenerator({ beginTransaction = defaultTransaction, read 
             if (result.validation.studySlots > result.validation.studyUnsupervised) {
                 studyId = (await query('SELECT id FROM subjects WHERE code = @code', { code: [sql.NVarChar(20), STUDY_CODE] })).recordset[0]?.id;
                 if (!studyId) {
-                    studyId = (await query(`INSERT INTO subjects (name, code, description) OUTPUT INSERTED.id
-                        VALUES ('Study Period', @code, 'Supervised study (timetable filler, not graded)')`, { code: [sql.NVarChar(20), STUDY_CODE] })).recordset[0].id;
+                    studyId = (await query(insertReturning('INSERT INTO subjects (name, code, description)',
+                        "VALUES ('Study Period', @code, 'Supervised study (timetable filler, not graded)')", ['id']), { code: [sql.NVarChar(20), STUDY_CODE] })).recordset[0].id;
                 }
             }
 
             // 3. Detach past registers, replace rows.
             const detached = (await query(`UPDATE attendance_registers SET timetable_id = NULL WHERE timetable_id IN
-                (SELECT id FROM timetables WHERE academic_year_id = @year AND academic_term = @term)`, scope)).rowsAffected[0];
-            const removed = (await query('DELETE FROM timetables WHERE academic_year_id = @year AND academic_term = @term', scope)).rowsAffected[0];
+                (SELECT id FROM timetables WHERE academic_year_id = @year AND academic_term = @term)`, scope).then(rowsChanged));
+            const removed = rowsChanged(await query('DELETE FROM timetables WHERE academic_year_id = @year AND academic_term = @term', scope));
 
             const lessons = [];
             for (const [classId, grid] of result.classGrid) {
@@ -188,9 +198,9 @@ function createTimetableGenerator({ beginTransaction = defaultTransaction, read 
             const check = (await query(`SELECT
                 (SELECT COUNT(*) FROM timetables WHERE academic_year_id = @year AND academic_term = @term) AS total,
                 (SELECT COUNT(*) FROM (SELECT teacher_id FROM timetables WHERE academic_year_id = @year AND academic_term = @term
-                    GROUP BY teacher_id, day_of_week, time_slot_id HAVING COUNT(*) > 1) x) AS teacherClashes,
+                    GROUP BY teacher_id, day_of_week, time_slot_id HAVING COUNT(*) > 1) x) AS "teacherClashes",
                 (SELECT COUNT(*) FROM (SELECT class_id FROM timetables WHERE academic_year_id = @year AND academic_term = @term
-                    GROUP BY class_id, day_of_week, time_slot_id HAVING COUNT(*) > 1) x) AS classClashes`, scope)).recordset[0];
+                    GROUP BY class_id, day_of_week, time_slot_id HAVING COUNT(*) > 1) x) AS "classClashes"`, scope)).recordset[0];
             if (check.total !== lessons.length || check.teacherClashes || check.classClashes) throw fail(500, 'Verification failed after writing. Nothing was changed.');
 
             await tx.commit();

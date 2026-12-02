@@ -40,14 +40,14 @@ function fakeRequest(log) {
             input(name, _type, value) { inputs[name] = value; return this; },
             async query(text) {
                 log.push({ text, inputs: { ...inputs } });
-                if (text.includes('FROM dbo.academic_years')) return { recordset: [{ id: 5, name: '2026/2027' }] };
-                if (text.includes('FROM dbo.class_subjects cs JOIN dbo.classes')) return { recordset: [
+                if (text.includes('FROM academic_years')) return { recordset: [{ id: 5, name: '2026/2027' }] };
+                if (text.includes('FROM class_subjects cs JOIN classes')) return { recordset: [
                     { csId: 1, classId: 10, section: 'Anglophone', label: 'Anglophone — Form1' },
                     { csId: 2, classId: 11, section: 'Anglophone', label: 'Anglophone — Form2' },
                 ] };
-                if (text.includes('FROM dbo.class_subject_teachers')) return { recordset: [{ csId: 1, name: 'Mrs Bio' }, { csId: 2, name: 'Mrs Bio' }] };
-                if (text.includes('FROM dbo.students WHERE isWithdrawn')) return { recordset: [{ classId: 10, n: 3, girls: 2, boys: 1 }, { classId: 11, n: 2, girls: 0, boys: 2 }] };
-                if (text.includes('FROM dbo.subject_scores')) return { recordset: [
+                if (text.includes('FROM class_subject_teachers')) return { recordset: [{ csId: 1, name: 'Mrs Bio' }, { csId: 2, name: 'Mrs Bio' }] };
+                if (text.includes('FROM students WHERE "isWithdrawn"')) return { recordset: [{ classId: 10, n: 3, girls: 2, boys: 1 }, { classId: 11, n: 2, girls: 0, boys: 2 }] };
+                if (text.includes('FROM subject_scores')) return { recordset: [
                     // Form1: Ada 12 & 14 (13), Bea 8 & 6 (7), Cy 10 & 11 (10.5); Form2: Dan 16 only
                     { csId: 1, studentId: 1, student: 'Ada', sex: 'Female', term: 'First', sequence: 1, score: 12, maxScore: 20 },
                     { csId: 1, studentId: 1, student: 'Ada', sex: 'Female', term: 'First', sequence: 2, score: 14, maxScore: 20 },
@@ -71,7 +71,7 @@ test('a head of department sees only their own subject and section, per class an
     // Asking for another subject is ignored: the department comes from the duty.
     const r = await service.report(teacher, { subjectId: 99, section: 'Francophone', term: 'First' });
     assert.deepEqual(r.department, { subjectId: 11, subjectName: 'Biology', section: 'Anglophone' });
-    const classQuery = log.find(q => q.text.includes('FROM dbo.class_subjects cs JOIN dbo.classes'));
+    const classQuery = log.find(q => q.text.includes('FROM class_subjects cs JOIN classes'));
     assert.equal(classQuery.inputs.s, 11);
     assert.equal(classQuery.inputs.sec, 'Anglophone');
     assert.deepEqual(r.sequences, [1, 2]);
@@ -131,9 +131,9 @@ test('whole-school subject report: administrators only, one line per subject, gi
         const r = await base();
         const query = r.query.bind(r);
         r.query = async text => {
-            if (text.includes('FROM dbo.subjects s') && text.includes('EXISTS')) return { recordset: [{ id: 11, name: 'Biology', code: 'BIO' }, { id: 8, name: 'Mathematics', code: 'MATH' }] };
-            if (text.includes('SELECT name FROM dbo.subjects')) return { recordset: [{ name: 'Subject' }] };
-            if (text.includes('FROM dbo.students p JOIN dbo.classes')) return { recordset: [{ total: 5, boys: 3, girls: 2 }] };
+            if (text.includes('FROM subjects s') && text.includes('EXISTS')) return { recordset: [{ id: 11, name: 'Biology', code: 'BIO' }, { id: 8, name: 'Mathematics', code: 'MATH' }] };
+            if (text.includes('SELECT name FROM subjects')) return { recordset: [{ name: 'Subject' }] };
+            if (text.includes('FROM students p JOIN classes')) return { recordset: [{ total: 5, boys: 3, girls: 2 }] };
             return query(text);
         };
         return r;

@@ -26,7 +26,9 @@ function fakeDb({ existing = { lessons: 3, maxId: 9, checksum: 42 }, studySubjec
         if (statement.includes('FROM academic_years WHERE id')) return r(params.year === 5 ? [{ id: 5, name: '2026/2027' }] : []);
         if (statement.includes('FROM time_slots')) return r(SLOTS);
         if (statement.includes('FROM class_subjects cs')) return r(rows);
-        if (statement.includes('CHECKSUM_AGG')) return r([existing]);
+        // the term's current lessons (the preview fingerprint is computed from these rows)
+        if (statement.includes('SELECT id, class_id, subject_id, teacher_id, day_of_week, time_slot_id')) return r(Array.from({ length: existing.lessons }, (_, i) =>
+            ({ id: existing.maxId - existing.lessons + 1 + i, class_id: 1, subject_id: 10, teacher_id: 1, day_of_week: 'Monday', time_slot_id: 1 + i })));
         if (statement.startsWith('SELECT * FROM timetables')) return r([{ id: 9, class_id: 1 }]);
         if (statement.includes('SELECT id, timetable_id FROM attendance_registers')) return r([{ id: 2, timetable_id: 9 }]);
         if (statement.includes('SELECT id FROM subjects WHERE code')) return r(studySubject ? [{ id: studySubject }] : []);
@@ -38,7 +40,7 @@ function fakeDb({ existing = { lessons: 3, maxId: 9, checksum: 42 }, studySubjec
             log.inserted += n;
             return r([], n);
         }
-        if (statement.includes('AS teacherClashes')) return r([{ total: log.inserted, teacherClashes: 0, classClashes: 0 }]);
+        if (statement.includes('AS "teacherClashes"')) return r([{ total: log.inserted, teacherClashes: 0, classClashes: 0 }]);
         throw new Error('unexpected statement: ' + statement.slice(0, 80));
     };
     const request = () => { const params = {}; return { input(n, _t, v) { params[n] = v; return this; }, query: async s => answer(s.trim(), params) }; };
@@ -121,7 +123,7 @@ test('apply reuses an existing Study Period subject and rolls back if verificati
     const fp = (await original.preview({ yearId: 5, term: 'First', study: false })).fingerprint;
     // Make the in-transaction verification report a clash.
     const realPush = broken.log.statements.push.bind(broken.log.statements);
-    broken.log.statements.push = entry => { if (entry.statement.includes('AS teacherClashes')) broken.log.inserted = -1; return realPush(entry); };
+    broken.log.statements.push = entry => { if (entry.statement.includes('AS "teacherClashes"')) broken.log.inserted = -1; return realPush(entry); };
     await assert.rejects(original.apply(admin, { yearId: 5, term: 'First', study: false, fingerprint: fp }), { statusCode: 500, message: /Nothing was changed/ });
     assert.equal(broken.log.committed, 0);
     assert.equal(broken.log.rolledBack, 1);

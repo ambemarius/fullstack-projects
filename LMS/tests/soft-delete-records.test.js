@@ -14,7 +14,7 @@ test('deleting a pupil withdraws the record instead of cascading through marks a
     const db = syntheticDatabase(statement => statement.includes('FROM Admins') ? adminRow : { recordset: [{ id: 5 }] });
     const base = await serve(t, fixtureApp(db));
     assert.equal((await fetch(`${base}/api/v1/students/5`, admin())).status, 200);
-    assert.ok(db.calls.some(c => /UPDATE students SET isWithdrawn = 1/.test(c.statement) && Number(c.parameters.id) === 5));
+    assert.ok(db.calls.some(c => /UPDATE students SET "isWithdrawn" = @yes/.test(c.statement) && Number(c.parameters.id) === 5));
     assert.equal(db.calls.some(c => /DELETE FROM students/i.test(c.statement)), false);
 });
 

@@ -34,10 +34,10 @@ function fakeRequest() {
             input(n, _t, v) { inputs[n] = v; return this; },
             async query(text) {
                 if (text.includes('WHERE c.class_master_id = @t')) return { recordset: inputs.t === 5 ? [{ id: 40, label: 'Anglophone — Form1' }] : [] };
-                if (text.includes('FROM dbo.classes c ORDER BY')) return { recordset: [{ id: 40, label: 'Anglophone — Form1' }, { id: 41, label: 'Anglophone — Form2' }] };
-                if (text.includes('FROM dbo.academic_years')) return { recordset: [{ id: 5, name: '2026/2027', isCurrent: true }] };
-                if (text.includes('LEFT JOIN dbo.teachers t ON t.id = c.class_master_id')) return { recordset: [{ section: 'Anglophone', classMaster: 'Mrs Master' }] };
-                if (text.includes('SELECT id, sex FROM dbo.students')) return { recordset: [{ id: 1, sex: 'Female' }, { id: 2, sex: 'Male' }, { id: 3, sex: 'Female' }] };
+                if (text.includes('FROM classes c ORDER BY')) return { recordset: [{ id: 40, label: 'Anglophone — Form1' }, { id: 41, label: 'Anglophone — Form2' }] };
+                if (text.includes('FROM academic_years')) return { recordset: [{ id: 5, name: '2026/2027', isCurrent: true }] };
+                if (text.includes('LEFT JOIN teachers t ON t.id = c.class_master_id')) return { recordset: [{ section: 'Anglophone', classMaster: 'Mrs Master' }] };
+                if (text.includes('SELECT id, sex FROM students')) return { recordset: [{ id: 1, sex: 'Female' }, { id: 2, sex: 'Male' }, { id: 3, sex: 'Female' }] };
                 throw new Error('unexpected query ' + text.slice(0, 60));
             },
         };

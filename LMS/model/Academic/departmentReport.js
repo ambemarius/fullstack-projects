@@ -1,7 +1,11 @@
 // Head of Department report: one subject across every class of a section (or the whole school),
 // for a term or the whole year. Marks are out of 20; a student's mark for the period is the mean of
 // their sequence marks in that period. Pass mark 10/20. Grades use the same scale as the student page.
+// SQL runs on SQL Server and PostgreSQL: camelCase columns and aliases quoted, CONCAT labels, flags as sql.Bit inputs,
+// optional filters (section, term) added only when chosen (PostgreSQL cannot type "@x IS NULL" for a text input).
 const { sql, pool, poolConnect } = require('../../config/database');
+const CLASS_LABEL = "CONCAT(c.section, ' — ', c.name, CASE WHEN c.stream IS NULL OR c.stream = 'Normal' THEN '' ELSE CONCAT(' (', c.stream, ')') END)";
+const LATEST_YEAR = 'SELECT id, name FROM academic_years ORDER BY "isCurrent" DESC, "fromYear" DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY';
 const StaffDuty = require('../staff/staffDuty');
 
 const TERMS = ['First', 'Second', 'Third'];
@@ -48,7 +52,7 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
             const subjectId = Number(q.subjectId);
             if (!Number.isSafeInteger(subjectId) || subjectId < 1) throw fail(422, 'Choose a subject.');
             const section = StaffDuty.SECTIONS.includes(q.section) ? q.section : null;
-            const subject = (await query('SELECT name FROM dbo.subjects WHERE id=@s', { s: [sql.Int, subjectId] }))[0];
+            const subject = (await query('SELECT name FROM subjects WHERE id=@s', { s: [sql.Int, subjectId] }))[0];
             if (!subject) throw fail(404, 'Subject not found.');
             return { subjectId, subjectName: subject.name, section };
         }
@@ -58,10 +62,10 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
     }
 
     async function options(actor) {
-        const years = await query('SELECT id, name, isCurrent FROM dbo.academic_years ORDER BY fromYear DESC');
+        const years = await query('SELECT id, name, "isCurrent" FROM academic_years ORDER BY "fromYear" DESC');
         const result = { years, terms: TERMS };
         if (actor.type === 'admin') {
-            result.subjects = await query('SELECT s.id, s.name, s.code FROM dbo.subjects s WHERE EXISTS (SELECT 1 FROM dbo.class_subjects cs WHERE cs.subject_id=s.id) ORDER BY s.name, s.code');
+            result.subjects = await query('SELECT s.id, s.name, s.code FROM subjects s WHERE EXISTS (SELECT 1 FROM class_subjects cs WHERE cs.subject_id=s.id) ORDER BY s.name, s.code');
             result.sections = StaffDuty.SECTIONS;
         } else {
             result.department = await scope(actor, {});
@@ -75,18 +79,17 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
         if (term && !TERMS.includes(term)) throw fail(422, 'Choose First, Second or Third term, or the whole year.');
         let year;
         if (q.yearId) {
-            year = (await query('SELECT id, name FROM dbo.academic_years WHERE id=@y', { y: [sql.Int, Number(q.yearId)] }))[0];
+            year = (await query('SELECT id, name FROM academic_years WHERE id=@y', { y: [sql.Int, Number(q.yearId)] }))[0];
             if (!year) throw fail(404, 'Academic year not found.');
         } else {
-            year = (await query('SELECT TOP 1 id, name FROM dbo.academic_years ORDER BY isCurrent DESC, fromYear DESC'))[0];
+            year = (await query(LATEST_YEAR))[0];
             if (!year) throw fail(409, 'No academic year has been set up yet.');
         }
         const sequences = term ? [yearSeq(term, 1), yearSeq(term, 2)] : [1, 2, 3, 4, 5, 6];
 
-        const classes = await query(`SELECT cs.id csId, c.id classId, c.section,
-              c.section + ' — ' + c.name + COALESCE(' (' + NULLIF(c.stream, 'Normal') + ')', '') label
-            FROM dbo.class_subjects cs JOIN dbo.classes c ON c.id = cs.class_id
-            WHERE cs.subject_id = @s AND (@sec IS NULL OR c.section = @sec)
+        const classes = await query(`SELECT cs.id AS "csId", c.id AS "classId", c.section, ${CLASS_LABEL} AS label
+            FROM class_subjects cs JOIN classes c ON c.id = cs.class_id
+            WHERE cs.subject_id = @s ${dept.section ? 'AND c.section = @sec' : ''}
             ORDER BY c.section, c.rank, c.name`, { s: [sql.Int, dept.subjectId], sec: [sql.NVarChar(20), dept.section] });
         const base = { department: dept, year, term: term || null, sequences, generatedAt: new Date().toISOString() };
         if (!classes.length) return { ...base, classes: [], totals: { ...figures([]), classes: 0, students: 0, marksEntered: 0, marksExpected: 0, enrolment: { total: 0, boys: 0, girls: 0, boysPercent: null, girlsPercent: null }, results: sexSplit([]) }, teachers: [], top: [] };
@@ -94,16 +97,16 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
         const ids = classes.map(c => Number(c.csId)).filter(Number.isSafeInteger);
         const classIds = classes.map(c => Number(c.classId)).filter(Number.isSafeInteger);
         const inCs = ids.join(','), inClass = classIds.join(',');   // integers only, from the database
-        const teachers = await query(`SELECT DISTINCT cst.class_subject_id csId, t.name FROM dbo.class_subject_teachers cst
-            JOIN dbo.teachers t ON t.id = cst.teacher_id
+        const teachers = await query(`SELECT DISTINCT cst.class_subject_id AS "csId", t.name FROM class_subject_teachers cst
+            JOIN teachers t ON t.id = cst.teacher_id
             WHERE cst.class_subject_id IN (${inCs}) AND (cst.assignment_status IS NULL OR cst.assignment_status = 'active')`);
-        const roll = await query(`SELECT currentClassLevel classId, COUNT(*) n,
-              SUM(CASE WHEN sex LIKE 'F%' THEN 1 ELSE 0 END) girls, SUM(CASE WHEN sex LIKE 'M%' THEN 1 ELSE 0 END) boys
-            FROM dbo.students WHERE isWithdrawn = 0 AND currentClassLevel IN (${inClass}) GROUP BY currentClassLevel`);
-        const scores = await query(`SELECT ss.class_subject_id csId, ss.student_id studentId, ss.term, ss.sequence, ss.score, ss.max_score maxScore,
-              p.firstName + ' ' + p.lastName student, p.sex
-            FROM dbo.subject_scores ss JOIN dbo.students p ON p.id = ss.student_id
-            WHERE ss.class_subject_id IN (${inCs}) AND ss.academic_year_id = @y AND (@term = '' OR ss.term = @term) AND ss.score IS NOT NULL`,
+        const roll = await query(`SELECT "currentClassLevel" AS "classId", COUNT(*) AS n,
+              SUM(CASE WHEN sex LIKE 'F%' THEN 1 ELSE 0 END) AS girls, SUM(CASE WHEN sex LIKE 'M%' THEN 1 ELSE 0 END) AS boys
+            FROM students WHERE "isWithdrawn" = @no AND "currentClassLevel" IN (${inClass}) GROUP BY "currentClassLevel"`, { no: [sql.Bit, false] });
+        const scores = await query(`SELECT ss.class_subject_id AS "csId", ss.student_id AS "studentId", ss.term, ss.sequence, ss.score, ss.max_score AS "maxScore",
+              CONCAT(p."firstName", ' ', p."lastName") AS student, p.sex
+            FROM subject_scores ss JOIN students p ON p.id = ss.student_id
+            WHERE ss.class_subject_id IN (${inCs}) AND ss.academic_year_id = @y ${term ? 'AND ss.term = @term' : ''} AND ss.score IS NOT NULL`,
             { y: [sql.Int, year.id], term: [sql.NVarChar(10), term] });
 
         const rollBy = new Map(roll.map(r => [r.classId, r]));
@@ -177,8 +180,8 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
     async function schoolReport(actor, q = {}) {
         if (actor.type !== 'admin') throw fail(403, 'Only administrators can see the whole-school subject report.');
         const section = StaffDuty.SECTIONS.includes(q.section) ? q.section : null;
-        const subjects = await query(`SELECT s.id, s.name, s.code FROM dbo.subjects s
-            WHERE EXISTS (SELECT 1 FROM dbo.class_subjects cs JOIN dbo.classes c ON c.id = cs.class_id WHERE cs.subject_id = s.id AND (@sec IS NULL OR c.section = @sec))
+        const subjects = await query(`SELECT s.id, s.name, s.code FROM subjects s
+            WHERE EXISTS (SELECT 1 FROM class_subjects cs JOIN classes c ON c.id = cs.class_id WHERE cs.subject_id = s.id ${section ? 'AND c.section = @sec' : ''})
             ORDER BY s.name, s.code`, { sec: [sql.NVarChar(20), section] });
         let head = null;
         const lines = [];
@@ -194,9 +197,9 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
             });
         }
         // Whole-school enrolment by sex (students on the class lists of the section).
-        const roll = (await query(`SELECT COUNT(*) total, SUM(CASE WHEN p.sex LIKE 'M%' THEN 1 ELSE 0 END) boys, SUM(CASE WHEN p.sex LIKE 'F%' THEN 1 ELSE 0 END) girls
-            FROM dbo.students p JOIN dbo.classes c ON c.id = p.currentClassLevel
-            WHERE p.isWithdrawn = 0 AND (@sec IS NULL OR c.section = @sec)`, { sec: [sql.NVarChar(20), section] }))[0] || { total: 0, boys: 0, girls: 0 };
+        const roll = (await query(`SELECT COUNT(*) AS total, SUM(CASE WHEN p.sex LIKE 'M%' THEN 1 ELSE 0 END) AS boys, SUM(CASE WHEN p.sex LIKE 'F%' THEN 1 ELSE 0 END) AS girls
+            FROM students p JOIN classes c ON c.id = p."currentClassLevel"
+            WHERE p."isWithdrawn" = @no ${section ? 'AND c.section = @sec' : ''}`, { sec: [sql.NVarChar(20), section], no: [sql.Bit, false] }))[0] || { total: 0, boys: 0, girls: 0 };
         const share = v => (roll.total ? round((v / roll.total) * 100, 1) : null);
         // "All subjects" adds up subject entries: a student sitting 9 subjects counts 9 times.
         const add = pick => {
@@ -206,7 +209,7 @@ function createDepartmentReport({ request = async () => { await poolConnect; ret
         const entered = lines.reduce((t, l) => t + l.marksEntered, 0), expected = lines.reduce((t, l) => t + l.marksExpected, 0);
         return {
             section, term: q.term || null,
-            year: head ? head.year : (await query('SELECT TOP 1 id, name FROM dbo.academic_years ORDER BY isCurrent DESC, fromYear DESC'))[0],
+            year: head ? head.year : (await query(LATEST_YEAR))[0],
             sequences: head ? head.sequences : [], generatedAt: new Date().toISOString(),
             enrolment: { total: roll.total, boys: roll.boys, girls: roll.girls, boysPercent: share(roll.boys), girlsPercent: share(roll.girls) },
             subjects: lines,

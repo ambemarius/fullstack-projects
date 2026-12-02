@@ -1,7 +1,10 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 const bcrypt = require('bcrypt');
 
 const SALT_ROUNDS = 10;
+// SQL runs on SQL Server and PostgreSQL: camelCase columns and aliases are quoted ("firstName"), flags set and
+// compared with sql.Bit inputs (@yes / @no).
 
 const FEE_TYPES = ['Registration', 'IDCard', 'Tuition', 'PTA', 'Sportware', 'Practicals', 'IT', 'Examination', 'Textbook'];
 
@@ -14,12 +17,17 @@ function normalizePhone(raw) {
     return '+237' + digits;
 }
 
+// Columns returned by create (never the password hash).
+const CREATED = ['id', '"firstName"', '"middleName"', '"lastName"', 'matricule', 'section', '"dateOfBirth"', 'sex', '"yearOfEnrollment"', 'role',
+    '"academicYearId"', '"currentClassLevel"', '"isWithdrawn"', 'promoted', 'address', '"placeOfBirth"', '"regionOfOrigin"', 'division',
+    '"parentName"', '"parentPhone"', '"parentPhone2"', '"medicalStatus"', '"createdAt"'];
+
 const StudentModel = {
-    _safeColumns: `s.id, s.firstName, s.middleName, s.lastName, s.matricule, s.section, s.role,
-                   s.dateOfBirth, s.sex, s.yearOfEnrollment,
-                   s.academicYearId, s.currentClassLevel, s.isWithdrawn, s.promoted,
-                   s.address, s.placeOfBirth, s.regionOfOrigin, s.division,
-                   s.parentName, s.parentPhone, s.parentPhone2, s.medicalStatus, s.createdAt, s.school_id`,
+    _safeColumns: `s.id, s."firstName", s."middleName", s."lastName", s.matricule, s.section, s.role,
+                   s."dateOfBirth", s.sex, s."yearOfEnrollment",
+                   s."academicYearId", s."currentClassLevel", s."isWithdrawn", s.promoted,
+                   s.address, s."placeOfBirth", s."regionOfOrigin", s.division,
+                   s."parentName", s."parentPhone", s."parentPhone2", s."medicalStatus", s."createdAt", s.school_id`,
 
     async create({ firstName, middleName, lastName, matricule, password, section, dateOfBirth, sex, yearOfEnrollment, academicYearId, currentClassLevel, address, placeOfBirth, regionOfOrigin, division, parentName, parentPhone, parentPhone2, medicalStatus }) {
         await poolConnect;
@@ -44,19 +52,14 @@ const StudentModel = {
             .input('parentPhone', sql.NVarChar(15), normalizePhone(parentPhone))
             .input('parentPhone2', sql.NVarChar(15), normalizePhone(parentPhone2))
             .input('medicalStatus', sql.NVarChar(200), medicalStatus || null)
-            .query(`
-                INSERT INTO students (firstName, middleName, lastName, matricule, password, section, dateOfBirth, sex, yearOfEnrollment, academicYearId, currentClassLevel, address, placeOfBirth, regionOfOrigin, division, parentName, parentPhone, parentPhone2, medicalStatus)
-                OUTPUT INSERTED.id, INSERTED.firstName, INSERTED.middleName, INSERTED.lastName,
-                       INSERTED.matricule, INSERTED.section, INSERTED.dateOfBirth, INSERTED.sex,
-                       INSERTED.yearOfEnrollment, INSERTED.role, INSERTED.academicYearId,
-                       INSERTED.currentClassLevel, INSERTED.isWithdrawn, INSERTED.promoted,
-                       INSERTED.address, INSERTED.placeOfBirth, INSERTED.regionOfOrigin, INSERTED.division,
-                       INSERTED.parentName, INSERTED.parentPhone, INSERTED.parentPhone2, INSERTED.medicalStatus, INSERTED.createdAt
-                VALUES (@firstName, @middleName, @lastName, @matricule, @password, @section,
+            .query(insertReturning(
+                `INSERT INTO students ("firstName", "middleName", "lastName", matricule, password, section, "dateOfBirth", sex, "yearOfEnrollment",
+                    "academicYearId", "currentClassLevel", address, "placeOfBirth", "regionOfOrigin", division, "parentName", "parentPhone", "parentPhone2", "medicalStatus")`,
+                `VALUES (@firstName, @middleName, @lastName, @matricule, @password, @section,
                         @dateOfBirth, @sex, @yearOfEnrollment, @academicYearId, @currentClassLevel,
                         @address, @placeOfBirth, @regionOfOrigin, @division,
-                        @parentName, @parentPhone, @parentPhone2, @medicalStatus)
-            `);
+                        @parentName, @parentPhone, @parentPhone2, @medicalStatus)`,
+                CREATED));
         return result.recordset[0];
     },
 
@@ -64,22 +67,22 @@ const StudentModel = {
         await poolConnect;
         const result = await pool.request()
             .query(`SELECT ${this._safeColumns},
-                          ay.name AS academicYearName
+                          ay.name AS "academicYearName"
                    FROM students s
-                   LEFT JOIN academic_years ay ON ay.id = s.academicYearId
-                   ORDER BY s.lastName, s.firstName`);
+                   LEFT JOIN academic_years ay ON ay.id = s."academicYearId"
+                   ORDER BY s."lastName", s."firstName"`);
         return result.recordset;
     },
 
     async getAllFull() {
         await poolConnect;
         const result = await pool.request()
-            .query(`SELECT ${this._safeColumns}, c.name AS className, c.stream AS classStream, c.section AS classSection,
-                           ay.name AS academicYearName
+            .query(`SELECT ${this._safeColumns}, c.name AS "className", c.stream AS "classStream", c.section AS "classSection",
+                           ay.name AS "academicYearName"
                     FROM students s
-                    LEFT JOIN classes c ON c.id = s.currentClassLevel
-                    LEFT JOIN academic_years ay ON ay.id = s.academicYearId
-                    ORDER BY s.lastName, s.firstName`);
+                    LEFT JOIN classes c ON c.id = s."currentClassLevel"
+                    LEFT JOIN academic_years ay ON ay.id = s."academicYearId"
+                    ORDER BY s."lastName", s."firstName"`);
         return result.recordset;
     },
 
@@ -88,9 +91,9 @@ const StudentModel = {
         const result = await pool.request()
             .input('id', sql.Int, id)
             .query(`SELECT ${this._safeColumns},
-                           ay.name AS academicYearName
+                           ay.name AS "academicYearName"
                     FROM students s
-                    LEFT JOIN academic_years ay ON ay.id = s.academicYearId
+                    LEFT JOIN academic_years ay ON ay.id = s."academicYearId"
                     WHERE s.id = @id`);
         return result.recordset[0] || null;
     },
@@ -99,19 +102,20 @@ const StudentModel = {
         await poolConnect;
         const result = await pool.request()
             .input('teacherId', sql.Int, teacherId)
+            .input('no', sql.Bit, false)
             .query(`
                 SELECT ${this._safeColumns},
-                       ay.name AS academicYearName
+                       ay.name AS "academicYearName"
                 FROM students s
-                LEFT JOIN academic_years ay ON ay.id = s.academicYearId
-                WHERE s.isWithdrawn = 0
-                  AND s.currentClassLevel IN (
+                LEFT JOIN academic_years ay ON ay.id = s."academicYearId"
+                WHERE s."isWithdrawn" = @no
+                  AND s."currentClassLevel" IN (
                     SELECT DISTINCT cs.class_id
                     FROM class_subject_teachers cst
                     JOIN class_subjects cs ON cs.id = cst.class_subject_id
                     WHERE cst.teacher_id = @teacherId
                 )
-                ORDER BY lastName, firstName
+                ORDER BY s."lastName", s."firstName"
             `);
         return result.recordset;
     },
@@ -163,29 +167,29 @@ const StudentModel = {
             .input('isWithdrawn', sql.Bit, isWithdrawn === undefined ? null : (isWithdrawn ? 1 : 0))
             .query(`
                 UPDATE students
-                SET firstName  = COALESCE(@firstName, firstName),
-                    middleName = COALESCE(@middleName, middleName),
-                    lastName   = COALESCE(@lastName, lastName),
-                    section    = COALESCE(@section, section),
-                    dateOfBirth = COALESCE(@dateOfBirth, dateOfBirth),
-                    sex        = COALESCE(@sex, sex),
-                    yearOfEnrollment = COALESCE(@yearOfEnrollment, yearOfEnrollment),
-                    currentClassLevel = COALESCE(@currentClassLevel, currentClassLevel),
-                    academicYearId = COALESCE(@academicYearId, academicYearId),
-                    address    = COALESCE(@address, address),
-                    placeOfBirth = COALESCE(@placeOfBirth, placeOfBirth),
-                    regionOfOrigin = COALESCE(@regionOfOrigin, regionOfOrigin),
-                    division   = COALESCE(@division, division),
-                    parentName = COALESCE(@parentName, parentName),
-                    parentPhone = COALESCE(@parentPhone, parentPhone),
-                    parentPhone2 = COALESCE(@parentPhone2, parentPhone2),
-                    medicalStatus = COALESCE(@medicalStatus, medicalStatus),
-                    isWithdrawn = COALESCE(@isWithdrawn, isWithdrawn)
+                SET "firstName"         = COALESCE(@firstName, "firstName"),
+                    "middleName"        = COALESCE(@middleName, "middleName"),
+                    "lastName"          = COALESCE(@lastName, "lastName"),
+                    section             = COALESCE(@section, section),
+                    "dateOfBirth"       = COALESCE(@dateOfBirth, "dateOfBirth"),
+                    sex                 = COALESCE(@sex, sex),
+                    "yearOfEnrollment"  = COALESCE(@yearOfEnrollment, "yearOfEnrollment"),
+                    "currentClassLevel" = COALESCE(@currentClassLevel, "currentClassLevel"),
+                    "academicYearId"    = COALESCE(@academicYearId, "academicYearId"),
+                    address             = COALESCE(@address, address),
+                    "placeOfBirth"      = COALESCE(@placeOfBirth, "placeOfBirth"),
+                    "regionOfOrigin"    = COALESCE(@regionOfOrigin, "regionOfOrigin"),
+                    division            = COALESCE(@division, division),
+                    "parentName"        = COALESCE(@parentName, "parentName"),
+                    "parentPhone"       = COALESCE(@parentPhone, "parentPhone"),
+                    "parentPhone2"      = COALESCE(@parentPhone2, "parentPhone2"),
+                    "medicalStatus"     = COALESCE(@medicalStatus, "medicalStatus"),
+                    "isWithdrawn"       = COALESCE(@isWithdrawn, "isWithdrawn")
                 WHERE id = @id;
                 SELECT ${this._safeColumns},
-                       ay.name AS academicYearName
+                       ay.name AS "academicYearName"
                 FROM students s
-                LEFT JOIN academic_years ay ON ay.id = s.academicYearId
+                LEFT JOIN academic_years ay ON ay.id = s."academicYearId"
                 WHERE s.id = @id;
             `);
         return result.recordset[0] || null;
@@ -196,7 +200,7 @@ const StudentModel = {
         await pool.request()
             .input('id', sql.Int, id)
             .input('value', sql.Bit, value ? 1 : 0)
-            .query('UPDATE students SET isWithdrawn = @value WHERE id = @id');
+            .query('UPDATE students SET "isWithdrawn" = @value WHERE id = @id');
     },
 
     async setPromoted(id, value = true) {
@@ -211,16 +215,18 @@ const StudentModel = {
         await poolConnect;
         const result = await pool.request()
             .input('classId', sql.Int, classId)
+            .input('no', sql.Bit, false)
             .query(`SELECT ${this._safeColumns},
-                          ay.name AS academicYearName
+                          ay.name AS "academicYearName"
                    FROM students s
-                   LEFT JOIN academic_years ay ON ay.id = s.academicYearId
-                   WHERE s.currentClassLevel = @classId AND s.isWithdrawn = 0
-                   ORDER BY s.lastName, s.firstName`);
+                   LEFT JOIN academic_years ay ON ay.id = s."academicYearId"
+                   WHERE s."currentClassLevel" = @classId AND s."isWithdrawn" = @no
+                   ORDER BY s."lastName", s."firstName"`);
         return result.recordset;
     },
 
     // ---- Student Fees ----
+    // Insert or update each fee: ON CONFLICT on PostgreSQL, MERGE on SQL Server (one row per student and fee type).
     async saveFees(studentId, fees) {
         await poolConnect;
         for (const fee of fees) {
@@ -229,8 +235,11 @@ const StudentModel = {
                 .input('fee_type', sql.NVarChar(50), fee.fee_type)
                 .input('amount', sql.Decimal(10,2), fee.amount ?? 0)
                 .input('paid', sql.Bit, fee.paid ? 1 : 0)
-                .query(`
-                    MERGE student_fees AS target
+                .query(engine === 'postgres' ? `
+                    INSERT INTO student_fees (student_id, fee_type, amount, paid) VALUES (@student_id, @fee_type, @amount, @paid)
+                    ON CONFLICT (student_id, fee_type) DO UPDATE SET amount = EXCLUDED.amount, paid = EXCLUDED.paid
+                ` : `
+                    MERGE student_fees AS target -- portable-sql: ignore (SQL Server branch)
                     USING (SELECT @student_id AS student_id, @fee_type AS fee_type) AS source
                     ON target.student_id = source.student_id AND target.fee_type = source.fee_type
                     WHEN MATCHED THEN UPDATE SET amount = @amount, paid = @paid
@@ -261,21 +270,22 @@ const StudentModel = {
                 .input('classId', sql.Int, classId)
                 .input('term', sql.NVarChar(10), term)
                 .input('yearId', sql.Int, academicYearId)
+                .input('no', sql.Bit, false)
                 .query(`
-                    SELECT s.id AS studentId,
-                           AVG((ISNULL(ss1.score,0) + ISNULL(ss2.score,0)) /
+                    SELECT s.id AS "studentId",
+                           AVG((COALESCE(ss1.score,0) + COALESCE(ss2.score,0)) /
                                (CASE WHEN ss1.score IS NOT NULL AND ss2.score IS NOT NULL THEN 2.0
                                      WHEN ss1.score IS NOT NULL OR ss2.score IS NOT NULL THEN 1.0
                                      ELSE 1.0 END)) AS avg_score
                     FROM students s
-                    JOIN class_subjects cs ON cs.class_id = s.currentClassLevel
+                    JOIN class_subjects cs ON cs.class_id = s."currentClassLevel"
                     LEFT JOIN subject_scores ss1 ON ss1.student_id = s.id
                         AND ss1.class_subject_id = cs.id AND ss1.academic_year_id = @yearId
                         AND ss1.term = @term AND ss1.sequence = 1
                     LEFT JOIN subject_scores ss2 ON ss2.student_id = s.id
                         AND ss2.class_subject_id = cs.id AND ss2.academic_year_id = @yearId
                         AND ss2.term = @term AND ss2.sequence = 2
-                    WHERE s.currentClassLevel = @classId AND s.isWithdrawn = 0
+                    WHERE s."currentClassLevel" = @classId AND s."isWithdrawn" = @no
                       AND (ss1.score IS NOT NULL OR ss2.score IS NOT NULL)
                     GROUP BY s.id
                 `);
@@ -300,6 +310,8 @@ const StudentModel = {
                     await this.setPromoted(student.id, true);
                     graduated++;
                 } else {
+                    // Same stream one rank up; a class without a stream (Francophone) matches one without a stream.
+                    // Written per case: PostgreSQL cannot type a NULL text input in "@stream IS NULL".
                     const nextClassReq = pool.request()
                         .input('section', sql.NVarChar(20), currentClass.section)
                         .input('stream', sql.NVarChar(20), currentClass.stream)
@@ -307,7 +319,7 @@ const StudentModel = {
                     const nextClassResult = await nextClassReq.query(`
                         SELECT id FROM classes
                         WHERE section = @section AND rank = @rank
-                          AND ((stream IS NULL AND @stream IS NULL) OR stream = @stream)
+                          AND ${currentClass.stream === null || currentClass.stream === undefined ? 'stream IS NULL' : 'stream = @stream'}
                     `);
                     const nextClass = nextClassResult.recordset[0];
                     if (!nextClass) {
@@ -318,11 +330,12 @@ const StudentModel = {
                         .input('studentId', sql.Int, student.id)
                         .input('nextClassId', sql.Int, nextClass.id)
                         .input('yearId', sql.Int, academicYearId)
+                        .input('yes', sql.Bit, true)
                         .query(`
                             UPDATE students
-                            SET currentClassLevel = @nextClassId,
-                                academicYearId = @yearId,
-                                promoted = 1
+                            SET "currentClassLevel" = @nextClassId,
+                                "academicYearId" = @yearId,
+                                promoted = @yes
                             WHERE id = @studentId
                         `);
                     promoted++;
@@ -339,7 +352,8 @@ const StudentModel = {
         await poolConnect;
         await pool.request()
             .input('id', sql.Int, id)
-            .query('UPDATE students SET isWithdrawn = 1 WHERE id = @id');
+            .input('yes', sql.Bit, true)
+            .query('UPDATE students SET "isWithdrawn" = @yes WHERE id = @id');
     },
 };
 

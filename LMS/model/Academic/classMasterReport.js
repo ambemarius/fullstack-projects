@@ -31,16 +31,17 @@ function createClassMasterReport({
     }
 
     // Classes the signed-in person may report on: their own as class master; administrators see every class.
+    // SQL runs on SQL Server and PostgreSQL: "Anglophone — Form 3 (A)", no brackets for the Normal stream or none.
     async function myClasses(actor) {
-        const label = "c.section + ' — ' + c.name + COALESCE(' (' + NULLIF(c.stream, 'Normal') + ')', '')";
-        if (actor.type === 'admin') return query(`SELECT c.id, ${label} label FROM dbo.classes c ORDER BY c.section, c.rank, c.name`);
+        const label = "CONCAT(c.section, ' — ', c.name, CASE WHEN c.stream IS NULL OR c.stream = 'Normal' THEN '' ELSE CONCAT(' (', c.stream, ')') END)";
+        if (actor.type === 'admin') return query(`SELECT c.id, ${label} AS label FROM classes c ORDER BY c.section, c.rank, c.name`);
         if (actor.type !== 'teacher') return [];
-        return query(`SELECT c.id, ${label} label FROM dbo.classes c WHERE c.class_master_id = @t ORDER BY c.section, c.rank, c.name`, { t: [sql.Int, actor.id] });
+        return query(`SELECT c.id, ${label} AS label FROM classes c WHERE c.class_master_id = @t ORDER BY c.section, c.rank, c.name`, { t: [sql.Int, actor.id] });
     }
 
     async function options(actor) {
         const classes = await myClasses(actor);
-        const years = await query('SELECT id, name, isCurrent FROM dbo.academic_years ORDER BY fromYear DESC');
+        const years = await query('SELECT id, name, "isCurrent" FROM academic_years ORDER BY "fromYear" DESC');
         return { classes, years, terms: TERMS };
     }
 
@@ -52,17 +53,18 @@ function createClassMasterReport({
         if (!mine.some(c => c.id === classId)) throw fail(403, 'You can only see the report of a class you are class master of.');
         let yearId = Number(q.yearId);
         if (!Number.isSafeInteger(yearId) || yearId < 1) {
-            const y = (await query('SELECT TOP 1 id FROM dbo.academic_years ORDER BY isCurrent DESC, fromYear DESC'))[0];
+            // The current year first (true / 1 sorts before false / 0 in DESC order on both engines), then the latest.
+            const y = (await query('SELECT id FROM academic_years ORDER BY "isCurrent" DESC, "fromYear" DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY'))[0];
             if (!y) throw fail(409, 'No academic year has been set up yet.');
             yearId = y.id;
         }
 
         const built = await reportCards.classCards({ classId, yearId, term: q.term });
         const cards = built.cards;
-        const info = (await query(`SELECT c.section, t.name classMaster FROM dbo.classes c LEFT JOIN dbo.teachers t ON t.id = c.class_master_id WHERE c.id = @c`,
+        const info = (await query(`SELECT c.section, t.name AS "classMaster" FROM classes c LEFT JOIN teachers t ON t.id = c.class_master_id WHERE c.id = @c`,
             { c: [sql.Int, classId] }))[0] || {};
         const ids = cards.map(c => Number(c.student.id)).filter(Number.isSafeInteger);
-        const sexRows = ids.length ? await query(`SELECT id, sex FROM dbo.students WHERE id IN (${ids.join(',')})`) : [];
+        const sexRows = ids.length ? await query(`SELECT id, sex FROM students WHERE id IN (${ids.join(',')})`) : [];
         const sexOf = new Map(sexRows.map(r => [String(r.id), r.sex]));
         const termNo = TERMS.indexOf(q.term) + 1;
         const seqLabels = cards[0] ? cards[0].seq_labels : [];
