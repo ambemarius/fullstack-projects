@@ -1,14 +1,16 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning, rowsChanged } = require('../../config/sqlDialect');
 const bcrypt = require('bcrypt');
 
 const SALT_ROUNDS = 10;
 
 const Admin = {
-    // Create the Admins table if it does not already exist.
+    // Create the Admins table if it does not already exist (legacy SQL Server DDL; PostgreSQL: migrations/postgres).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Admins')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Admins') -- portable-sql: ignore
             CREATE TABLE Admins (
                 id        INT IDENTITY(1,1) PRIMARY KEY,
                 name      NVARCHAR(100) NOT NULL,
@@ -58,12 +60,8 @@ const Admin = {
             .input('email', sql.NVarChar(255), email)
             .input('password', sql.NVarChar(255), hashedPassword)
             .input('role', sql.NVarChar(50), role)
-            .query(`
-                INSERT INTO Admins (name, email, password, role)
-                OUTPUT INSERTED.id, INSERTED.name, INSERTED.email,
-                       INSERTED.role, INSERTED.createdAt
-                VALUES (@name, @email, @password, @role);
-            `);
+            .query(insertReturning('INSERT INTO Admins (name, email, password, role)', 'VALUES (@name, @email, @password, @role)',
+                ['id', 'name', 'email', 'role', '"createdAt"']));
         return result.recordset[0];
     },
 
@@ -75,7 +73,7 @@ const Admin = {
     async getAll() {
         await poolConnect;
         const result = await pool.request()
-            .query('SELECT id, name, email, role, createdAt FROM Admins ORDER BY name');
+            .query('SELECT id, name, email, role, "createdAt" FROM Admins ORDER BY name');
         return result.recordset;
     },
 
@@ -92,7 +90,7 @@ const Admin = {
                     email = COALESCE(@email, email),
                     role  = COALESCE(@role, role)
                 WHERE id = @id;
-                SELECT id, name, email, role, createdAt FROM Admins WHERE id = @id;
+                SELECT id, name, email, role, "createdAt" FROM Admins WHERE id = @id;
             `);
         return result.recordset[0] || null;
     },
@@ -101,8 +99,8 @@ const Admin = {
         await poolConnect;
         const result = await pool.request()
             .input('id', sql.Int, id)
-            .query('DELETE FROM Admins WHERE id = @id; SELECT @@ROWCOUNT AS affected;');
-        return result.recordset[0].affected > 0;
+            .query('DELETE FROM Admins WHERE id = @id');
+        return rowsChanged(result) > 0;
     },
 };
 

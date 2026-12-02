@@ -1,4 +1,4 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
 
 // The school has two sections, each with 7 levels (ranked 1 lowest .. 7 highest).
 // Streams (Normal / Bilingual) exist ONLY in the Anglophone section;
@@ -45,10 +45,12 @@ const DEFAULT_CLASSES = SECTIONS.flatMap(s =>
 );
 
 const ClassModel = {
+    // Legacy SQL Server DDL (createTable, migrate): on PostgreSQL the schema comes from migrations/postgres.
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'classes')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'classes') -- portable-sql: ignore
             CREATE TABLE classes (
                 id      INT IDENTITY(1,1) PRIMARY KEY,
                 section NVARCHAR(20) NOT NULL,
@@ -72,29 +74,32 @@ const ClassModel = {
     async seedDefaults() {
         await poolConnect;
         for (const c of DEFAULT_CLASSES) {
+            // The values arrive once, as a VALUES row (v): PostgreSQL refuses a text input used both in a select list
+            // and in a comparison ("inconsistent types deduced"). Works the same on SQL Server.
             await pool.request()
                 .input('section', sql.NVarChar(20), c.section)
                 .input('name', sql.NVarChar(50), c.name)
                 .input('stream', sql.NVarChar(20), c.stream)
                 .input('rank', sql.Int, c.rank)
                 .query(`
-                    IF NOT EXISTS (
-                        SELECT 1 FROM classes
-                        WHERE section = @section AND name = @name
-                          AND ((stream IS NULL AND @stream IS NULL) OR stream = @stream)
-                    )
                     INSERT INTO classes (section, name, stream, rank)
-                    VALUES (@section, @name, @stream, @rank);
+                    SELECT v.section, v.name, v.stream, v.rank
+                    FROM (VALUES (@section, @name, @stream, @rank)) AS v (section, name, stream, rank)
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM classes c
+                        WHERE c.section = v.section AND c.name = v.name
+                          AND (c.stream = v.stream OR (c.stream IS NULL AND v.stream IS NULL)))
                 `);
         }
     },
 
     async migrate() {
+        if (engine === 'postgres') return;
         await poolConnect;
         const cols = ['class_master_id', 'registration_fee', 'tuition_fee', 'pta_fee', 'caution_fee', 'practicals_fee', 'option_name'];
         for (const c of cols) {
             const exists = await pool.request()
-                .query(`SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('classes') AND name = '${c}'`);
+                .query(`SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('classes') AND name = '${c}'`); // portable-sql: ignore
             if (exists.recordset.length) continue;
             let ddl;
             switch (c) {
@@ -110,7 +115,7 @@ const ClassModel = {
         }
         // Add FK if missing
         const fkExists = await pool.request()
-            .query("SELECT 1 FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('classes') AND name = 'FK_class_master'");
+            .query("SELECT 1 FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('classes') AND name = 'FK_class_master'"); // portable-sql: ignore
         if (!fkExists.recordset.length) {
             try {
                 await pool.request().query("ALTER TABLE classes ADD CONSTRAINT FK_class_master FOREIGN KEY (class_master_id) REFERENCES teachers(id)");
@@ -122,7 +127,7 @@ const ClassModel = {
         await poolConnect;
         const result = await pool.request()
             .query(`SELECT c.*, t.name AS class_master_name,
-                    CASE WHEN c.rank <= 5 THEN 'Secondary' ELSE 'Advanced' END AS schoolLevel
+                    CASE WHEN c.rank <= 5 THEN 'Secondary' ELSE 'Advanced' END AS "schoolLevel"
                     FROM classes c
                     LEFT JOIN teachers t ON t.id = c.class_master_id
                     ORDER BY c.section, c.rank, c.stream`);
@@ -134,7 +139,7 @@ const ClassModel = {
         const result = await pool.request()
             .input('id', sql.Int, id)
             .query(`SELECT c.*, t.name AS class_master_name,
-                    CASE WHEN c.rank <= 5 THEN 'Secondary' ELSE 'Advanced' END AS schoolLevel
+                    CASE WHEN c.rank <= 5 THEN 'Secondary' ELSE 'Advanced' END AS "schoolLevel"
                     FROM classes c
                     LEFT JOIN teachers t ON t.id = c.class_master_id
                     WHERE c.id = @id`);

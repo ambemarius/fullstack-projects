@@ -1,12 +1,15 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 // A multiple-choice question belonging to one exam. The student picks one of
 // options A-D; correctOption stores which is right. Deleting an exam removes its questions.
 const QuestionModel = {
+    // Legacy SQL Server DDL: on PostgreSQL the table comes from migrations/postgres (001).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'questions')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'questions') -- portable-sql: ignore
             CREATE TABLE questions (
                 id            INT IDENTITY(1,1) PRIMARY KEY,
                 examId        INT NOT NULL,
@@ -38,13 +41,11 @@ const QuestionModel = {
             .input('correctOption', sql.Char(1), correctOption)
             .input('marks', sql.Int, marks)
             .input('createdBy', sql.Int, createdBy)
-            .query(`
-                INSERT INTO questions
-                    (examId, questionText, optionA, optionB, optionC, optionD, correctOption, marks, createdBy)
-                OUTPUT INSERTED.*
-                VALUES
-                    (@examId, @questionText, @optionA, @optionB, @optionC, @optionD, @correctOption, @marks, @createdBy)
-            `);
+            .query(insertReturning(
+                `INSERT INTO questions
+                    ("examId", "questionText", "optionA", "optionB", "optionC", "optionD", "correctOption", marks, "createdBy")`,
+                `VALUES
+                    (@examId, @questionText, @optionA, @optionB, @optionC, @optionD, @correctOption, @marks, @createdBy)`));
         return result.recordset[0];
     },
 
@@ -52,7 +53,7 @@ const QuestionModel = {
         await poolConnect;
         const result = await pool.request()
             .input('examId', sql.Int, examId)
-            .query('SELECT * FROM questions WHERE examId = @examId ORDER BY id');
+            .query('SELECT * FROM questions WHERE "examId" = @examId ORDER BY id');
         return result.recordset;
     },
 
@@ -62,8 +63,8 @@ const QuestionModel = {
         const result = await pool.request()
             .input('examId', sql.Int, examId)
             .query(`
-                SELECT id, examId, questionText, optionA, optionB, optionC, optionD, marks
-                FROM questions WHERE examId = @examId ORDER BY id
+                SELECT id, "examId", "questionText", "optionA", "optionB", "optionC", "optionD", marks
+                FROM questions WHERE "examId" = @examId ORDER BY id
             `);
         return result.recordset;
     },

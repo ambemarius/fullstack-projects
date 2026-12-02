@@ -68,6 +68,9 @@ offers the same API as `mssql` (`sql.Int`, `pool.request().input(...).query(...)
 - **Text parameters are untyped**, so they adapt to the column (a `CITEXT` email still ignores case). Where
   PostgreSQL cannot tell the type, cast it in the SQL: `(@search::text IS NULL OR name ILIKE @search)`.
   Without the cast PostgreSQL stops with "could not determine data type of parameter".
+- **A text input used in two different places can fail** with "inconsistent types deduced for parameter":
+  in `SELECT @name … WHERE name = @name` PostgreSQL types the first `text` and the second `varchar`.
+  Pass such values once, as a `VALUES` row, and refer to its columns (see the table below).
 - **T-SQL variables are gone.** `DECLARE @x` / `SET @x` / `IF … BEGIN … END` do not exist outside a
   `DO $$ … $$` block. An `@name` that is not an input is refused before it reaches the database.
 - **Batches still work**: statements separated by `;` run in order on one connection; each `SELECT`
@@ -97,7 +100,12 @@ Most T-SQL has a form both accept (first converted module: `model/notifications/
 | `name LIKE '%study%'` (SQL Server ignores case) | `LOWER(name) LIKE '%study%'` |
 | `INSERT … VALUES (…, 0, SYSUTCDATETIME())` | leave defaulted columns out |
 | `DELETE … OUTPUT DELETED.id` to test success | plain `DELETE`, check `rowsAffected` |
-| `INSERT … OUTPUT INSERTED.id` (needs the new id) | no common form: `engine === 'postgres' ? '… RETURNING id' : 'OUTPUT INSERTED.id …'` (`engine` from `config/database`) |
+| `INSERT … OUTPUT INSERTED.id` (needs the new id) | `insertReturning(insert, values, ['id'])` from `config/sqlDialect.js` |
+| `DELETE …; SELECT @@ROWCOUNT` | plain `DELETE`, then `rowsChanged(result)` from `config/sqlDialect.js` |
+| `MERGE … OUTPUT INSERTED.*` (upsert) | no common form: `INSERT … ON CONFLICT (…) DO UPDATE … RETURNING *` on PostgreSQL (its `MERGE` has no `RETURNING` before 17), `MERGE` on SQL Server |
+| `IF NOT EXISTS (…) INSERT … VALUES (@a, @b)` | `INSERT … SELECT v.a, v.b FROM (VALUES (@a, @b)) AS v (a, b) WHERE NOT EXISTS (… = v.a …)` |
+| `ORDER BY d DESC` on a nullable column | `ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d DESC` (SQL Server puts NULLs last in DESC, PostgreSQL first) |
+| legacy `createTable()` / `migrate()` DDL | `if (engine === 'postgres') return;` and `-- portable-sql: ignore` in the SQL |
 
 Quoted camelCase columns (`"firstName"`) and aliases (`AS "staffType"`) work on SQL Server too. Unquoted,
 PostgreSQL returns them in lower case (`stafftype`) and the JS reading `row.staffType` gets `undefined`.

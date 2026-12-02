@@ -1,12 +1,15 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
 
 const TimetableModel = {
+    // Legacy SQL Server DDL (createTable, migrate): on PostgreSQL the table comes from migrations/postgres (001).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'timetables')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'timetables') -- portable-sql: ignore
             CREATE TABLE timetables (
                 id              INT IDENTITY(1,1) PRIMARY KEY,
                 class_id        INT NOT NULL,
@@ -31,10 +34,11 @@ const TimetableModel = {
     },
 
     async migrate() {
+        if (engine === 'postgres') return;
         await poolConnect;
         // Add time_slot_id if missing (non-destructive)
         const col = await pool.request().query(`
-            SELECT 1 FROM sys.columns
+            SELECT 1 FROM sys.columns -- portable-sql: ignore
             WHERE object_id = OBJECT_ID('timetables') AND name = 'time_slot_id'
         `);
         if (!col.recordset.length) {
@@ -59,11 +63,9 @@ const TimetableModel = {
             .input('academic_term', sql.NVarChar(10), academic_term)
             .input('academic_year_id', sql.Int, academic_year_id)
             .input('created_by', sql.Int, created_by)
-            .query(`
-                INSERT INTO timetables (class_id, subject_id, teacher_id, day_of_week, time_slot_id, start_time, end_time, room, academic_term, academic_year_id, created_by)
-                OUTPUT INSERTED.*
-                VALUES (@class_id, @subject_id, @teacher_id, @day_of_week, @time_slot_id, @start_time, @end_time, @room, @academic_term, @academic_year_id, @created_by)
-            `);
+            .query(insertReturning(
+                'INSERT INTO timetables (class_id, subject_id, teacher_id, day_of_week, time_slot_id, start_time, end_time, room, academic_term, academic_year_id, created_by)',
+                'VALUES (@class_id, @subject_id, @teacher_id, @day_of_week, @time_slot_id, @start_time, @end_time, @room, @academic_term, @academic_year_id, @created_by)'));
         return result.recordset[0];
     },
 
@@ -143,7 +145,7 @@ const TimetableModel = {
                 FROM timetables t
                 JOIN subjects s ON s.id = t.subject_id
                 JOIN teachers tc ON tc.id = t.teacher_id
-                JOIN students st ON st.currentClassLevel = t.class_id
+                JOIN students st ON st."currentClassLevel" = t.class_id
                 JOIN time_slots ts ON ts.id = t.time_slot_id
                 WHERE st.id = @studentId AND t.academic_term = @term AND t.academic_year_id = @yearId
                 ORDER BY t.day_of_week, ts.sort_order

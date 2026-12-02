@@ -1,14 +1,17 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 /**
  * An exam for a given subject + class + term + academic year, created by a teacher.
  * Questions belong to an exam (see question.js -> questions.examId).
  */
 const ExamModel = {
+    // Legacy SQL Server DDL: on PostgreSQL the table comes from migrations/postgres (001).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'exams')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'exams') -- portable-sql: ignore
             CREATE TABLE exams (
                 id             INT IDENTITY(1,1) PRIMARY KEY,
                 name           NVARCHAR(150) NOT NULL,
@@ -63,15 +66,13 @@ const ExamModel = {
             .input('examDate', sql.Date, examDate)
             .input('examStatus', sql.NVarChar(20), examStatus)
             .input('createdBy', sql.Int, createdBy)
-            .query(`
-                INSERT INTO exams
-                    (name, description, subjectId, classLevel, passmark, totalmark,
-                     coefficient, academicTerm, academicYearId, examDate, examStatus, createdBy)
-                OUTPUT INSERTED.*
-                VALUES
+            .query(insertReturning(
+                `INSERT INTO exams
+                    (name, description, "subjectId", "classLevel", passmark, totalmark,
+                     coefficient, "academicTerm", "academicYearId", "examDate", "examStatus", "createdBy")`,
+                `VALUES
                     (@name, @description, @subjectId, @classLevel, @passmark, @totalmark,
-                     @coefficient, @academicTerm, @academicYearId, @examDate, @examStatus, @createdBy)
-            `);
+                     @coefficient, @academicTerm, @academicYearId, @examDate, @examStatus, @createdBy)`));
         return result.recordset[0];
     },
 
@@ -81,12 +82,13 @@ const ExamModel = {
         await pool.request()
             .input('id', sql.Int, id)
             .input('status', sql.NVarChar(20), status)
-            .query('UPDATE exams SET examStatus = @status WHERE id = @id');
+            .query('UPDATE exams SET "examStatus" = @status WHERE id = @id');
     },
 
     async getAll() {
         await poolConnect;
-        const result = await pool.request().query('SELECT * FROM exams ORDER BY examDate DESC, name');
+        // Undated exams last, as SQL Server sorts NULLs (PostgreSQL would put them first in DESC order).
+        const result = await pool.request().query('SELECT * FROM exams ORDER BY CASE WHEN "examDate" IS NULL THEN 1 ELSE 0 END, "examDate" DESC, name');
         return result.recordset;
     },
 

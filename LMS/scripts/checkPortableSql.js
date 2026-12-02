@@ -9,7 +9,8 @@
 //   - T-SQL that has no PostgreSQL meaning: TOP, GETDATE, SYSUTCDATETIME, ISNULL, CONVERT, DATEADD, APPLY,
 //     IF EXISTS, DECLARE, THROW, MERGE, lock hints, SCOPE_IDENTITY, NEWID, LEN, @@ROWCOUNT, dbo.;
 //   - OUTPUT INSERTED / DELETED in a file with no RETURNING (no PostgreSQL branch).
-// A line containing "portable-sql: ignore" is skipped (for SQL Server-only code kept on purpose).
+// "portable-sql: ignore" marks SQL Server-only code kept on purpose: on a source line it skips that line; inside
+// an SQL string (as a -- comment) it skips the whole string.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -91,6 +92,8 @@ function checkFile(file, names) {
     const boolRe = new RegExp(`(?<![@"\\w])"?(${[...names.booleans].join('|')})"?\\s*(=|<>|!=)\\s*[01]\\b`, 'g');
     for (const lit of literals(source)) {
         if (!looksLikeSql(lit.text)) continue;
+        // The marker inside the SQL itself (as an SQL comment) skips that whole statement, e.g. legacy DDL.
+        if (lit.text.includes('portable-sql: ignore')) continue;
         lit.text.split('\n').forEach((text, k) => {
             const lineNo = lit.line + k;
             if ((lines[lineNo - 1] || '').includes('portable-sql: ignore')) return;

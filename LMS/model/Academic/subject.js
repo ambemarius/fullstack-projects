@@ -1,4 +1,5 @@
 const { sql, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 const SubjectModel = {
     async create({ name, code, description, coefficient = 1, categories, subject_master, class_id, hours_per_week = 4, has_lab = 0 }) {
@@ -13,11 +14,9 @@ const SubjectModel = {
             .input('class_id', sql.Int, class_id || null)
             .input('hours_per_week', sql.Int, hours_per_week)
             .input('has_lab', sql.Bit, has_lab ? 1 : 0)
-            .query(`
-                INSERT INTO subjects (name, code, description, coefficient, categories, subject_master, class_id, hours_per_week, has_lab)
-                OUTPUT INSERTED.*
-                VALUES (@name, @code, @description, @coefficient, @categories, @subject_master, @class_id, @hours_per_week, @has_lab)
-            `);
+            .query(insertReturning(
+                'INSERT INTO subjects (name, code, description, coefficient, categories, subject_master, class_id, hours_per_week, has_lab)',
+                'VALUES (@name, @code, @description, @coefficient, @categories, @subject_master, @class_id, @hours_per_week, @has_lab)'));
         return result.recordset[0];
     },
 
@@ -106,7 +105,7 @@ const SubjectModel = {
                 SELECT
                     (SELECT COUNT(*) FROM class_subjects WHERE subject_id = @id) AS offerings,
                     (SELECT COUNT(*) FROM subject_scores ss JOIN class_subjects cs ON cs.id = ss.class_subject_id WHERE cs.subject_id = @id) AS scores,
-                    (SELECT COUNT(*) FROM exams WHERE subjectId = @id) AS exams,
+                    (SELECT COUNT(*) FROM exams WHERE "subjectId" = @id) AS exams,
                     (SELECT COUNT(*) FROM timetables WHERE subject_id = @id) AS periods
             `);
         const counts = usage.recordset[0] || {};
