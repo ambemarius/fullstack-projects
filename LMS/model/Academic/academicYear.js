@@ -1,4 +1,10 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
+// SQL runs on SQL Server and PostgreSQL: camelCase columns and aliases are quoted, flags set and compared with
+// sql.Bit inputs (YES / NO), transactions from pool.transaction() (mssql and config/postgresCompat.js).
+const YES = () => ['yes', sql.Bit, true];
+const NO = () => ['no', sql.Bit, false];
+const withFlags = request => request.input(...YES()).input(...NO());
 
 /**
  * An academic year (e.g. "2026/2027") created by an admin.
@@ -15,11 +21,13 @@ const AcademicYearModel = {
     // Base table only. Students reference academic_years, so this must be
     // created before the students table; the junctions come after (see
     // createEnrollmentTables) because they reference students.
+    // Legacy SQL Server DDL (createTable, createEnrollmentTables): on PostgreSQL the tables come from migrations/postgres.
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
 
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'academic_years')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'academic_years') -- portable-sql: ignore
             CREATE TABLE academic_years (
                 id        INT IDENTITY(1,1) PRIMARY KEY,
                 name      NVARCHAR(20) NOT NULL UNIQUE,
@@ -34,7 +42,7 @@ const AcademicYearModel = {
 
         // Enforce "at most one current year" with a filtered unique index.
         await pool.request().query(`
-            IF NOT EXISTS (
+            IF NOT EXISTS ( -- portable-sql: ignore
                 SELECT 1 FROM sys.indexes
                 WHERE name = 'UX_academic_year_current'
                   AND object_id = OBJECT_ID('academic_years')
@@ -46,10 +54,11 @@ const AcademicYearModel = {
 
     // Enrollment junctions. Create AFTER students and teachers tables exist.
     async createEnrollmentTables() {
+        if (engine === 'postgres') return;
         await poolConnect;
 
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'academic_year_students')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'academic_year_students') -- portable-sql: ignore
             CREATE TABLE academic_year_students (
                 id               INT IDENTITY(1,1) PRIMARY KEY,
                 academic_year_id INT NOT NULL,
@@ -62,7 +71,7 @@ const AcademicYearModel = {
         `);
 
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'academic_year_teachers')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'academic_year_teachers') -- portable-sql: ignore
             CREATE TABLE academic_year_teachers (
                 id               INT IDENTITY(1,1) PRIMARY KEY,
                 academic_year_id INT NOT NULL,
@@ -81,11 +90,11 @@ const AcademicYearModel = {
         await poolConnect;
         const yearName = name || `${fromYear}/${toYear}`;
 
-        const tx = new sql.Transaction(pool);
+        const tx = pool.transaction();
         await tx.begin();
         try {
             if (isCurrent) {
-                await new sql.Request(tx).query('UPDATE academic_years SET isCurrent = 0 WHERE isCurrent = 1');
+                await withFlags(new sql.Request(tx)).query('UPDATE academic_years SET "isCurrent" = @no WHERE "isCurrent" = @yes');
             }
             const result = await new sql.Request(tx)
                 .input('name', sql.NVarChar(20), yearName)
@@ -93,11 +102,9 @@ const AcademicYearModel = {
                 .input('toYear', sql.Int, toYear)
                 .input('isCurrent', sql.Bit, isCurrent ? 1 : 0)
                 .input('createdBy', sql.Int, createdBy)
-                .query(`
-                    INSERT INTO academic_years (name, fromYear, toYear, isCurrent, createdBy)
-                    OUTPUT INSERTED.*
-                    VALUES (@name, @fromYear, @toYear, @isCurrent, @createdBy)
-                `);
+                .query(insertReturning(
+                    'INSERT INTO academic_years (name, "fromYear", "toYear", "isCurrent", "createdBy")',
+                    'VALUES (@name, @fromYear, @toYear, @isCurrent, @createdBy)'));
             await tx.commit();
             return result.recordset[0];
         } catch (err) {
@@ -109,13 +116,14 @@ const AcademicYearModel = {
     // Make one year the current one (clears the previous current first).
     async setCurrent(id) {
         await poolConnect;
-        const tx = new sql.Transaction(pool);
+        const tx = pool.transaction();
         await tx.begin();
         try {
-            await new sql.Request(tx).query('UPDATE academic_years SET isCurrent = 0 WHERE isCurrent = 1');
+            await withFlags(new sql.Request(tx)).query('UPDATE academic_years SET "isCurrent" = @no WHERE "isCurrent" = @yes');
             await new sql.Request(tx)
                 .input('id', sql.Int, id)
-                .query('UPDATE academic_years SET isCurrent = 1 WHERE id = @id');
+                .input(...YES())
+                .query('UPDATE academic_years SET "isCurrent" = @yes WHERE id = @id');
             await tx.commit();
         } catch (err) {
             await tx.rollback();
@@ -129,12 +137,9 @@ const AcademicYearModel = {
             .input('yearId', sql.Int, academicYearId)
             .input('studentId', sql.Int, studentId)
             .query(`
-                IF NOT EXISTS (
-                    SELECT 1 FROM academic_year_students
-                    WHERE academic_year_id = @yearId AND student_id = @studentId
-                )
                 INSERT INTO academic_year_students (academic_year_id, student_id)
-                VALUES (@yearId, @studentId);
+                SELECT @yearId, @studentId
+                WHERE NOT EXISTS (SELECT 1 FROM academic_year_students WHERE academic_year_id = @yearId AND student_id = @studentId)
             `);
     },
 
@@ -144,12 +149,9 @@ const AcademicYearModel = {
             .input('yearId', sql.Int, academicYearId)
             .input('teacherId', sql.Int, teacherId)
             .query(`
-                IF NOT EXISTS (
-                    SELECT 1 FROM academic_year_teachers
-                    WHERE academic_year_id = @yearId AND teacher_id = @teacherId
-                )
                 INSERT INTO academic_year_teachers (academic_year_id, teacher_id)
-                VALUES (@yearId, @teacherId);
+                SELECT @yearId, @teacherId
+                WHERE NOT EXISTS (SELECT 1 FROM academic_year_teachers WHERE academic_year_id = @yearId AND teacher_id = @teacherId)
             `);
     },
 
@@ -158,10 +160,10 @@ const AcademicYearModel = {
         await poolConnect;
         const result = await pool.request().query(`
             SELECT ay.*,
-                   (SELECT COUNT(*) FROM academic_year_students s WHERE s.academic_year_id = ay.id) AS numberOfStudents,
-                   (SELECT COUNT(*) FROM academic_year_teachers t WHERE t.academic_year_id = ay.id) AS numberOfTeachers
+                   (SELECT COUNT(*) FROM academic_year_students s WHERE s.academic_year_id = ay.id) AS "numberOfStudents",
+                   (SELECT COUNT(*) FROM academic_year_teachers t WHERE t.academic_year_id = ay.id) AS "numberOfTeachers"
             FROM academic_years ay
-            ORDER BY ay.fromYear DESC;
+            ORDER BY ay."fromYear" DESC;
         `);
         return result.recordset;
     },
@@ -172,8 +174,8 @@ const AcademicYearModel = {
             .input('id', sql.Int, id)
             .query(`
                 SELECT ay.*,
-                       (SELECT COUNT(*) FROM academic_year_students s WHERE s.academic_year_id = ay.id) AS numberOfStudents,
-                       (SELECT COUNT(*) FROM academic_year_teachers t WHERE t.academic_year_id = ay.id) AS numberOfTeachers
+                       (SELECT COUNT(*) FROM academic_year_students s WHERE s.academic_year_id = ay.id) AS "numberOfStudents",
+                       (SELECT COUNT(*) FROM academic_year_teachers t WHERE t.academic_year_id = ay.id) AS "numberOfTeachers"
                 FROM academic_years ay
                 WHERE ay.id = @id;
             `);
@@ -183,7 +185,8 @@ const AcademicYearModel = {
     async findCurrent() {
         await poolConnect;
         const result = await pool.request()
-            .query('SELECT * FROM academic_years WHERE isCurrent = 1');
+            .input(...YES())
+            .query('SELECT * FROM academic_years WHERE "isCurrent" = @yes');
         return result.recordset[0] || null;
     },
 };

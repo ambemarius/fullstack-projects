@@ -13,9 +13,9 @@ function fakes({ rank = 1, nextYear = { id: 6, name: '2027/2028' }, roster = [1,
         const p = pv(params);
         if (statement.includes('FROM classes WHERE id')) return { recordset: [{ id: 2, name: 'Form1', section: 'Anglophone', stream: 'Bilingual', rank }] };
         if (statement.includes('FROM academic_years WHERE id')) return { recordset: [{ id: 5, name: '2026/2027', fromYear: 2026, toYear: 2027 }] };
-        if (statement.includes('fromYear > @from')) return { recordset: nextYear ? [nextYear] : [] };
+        if (statement.includes('"fromYear" > @from')) return { recordset: nextYear ? [nextYear] : [] };
         if (statement.includes('WHERE section = @section AND rank = @rank')) return { recordset: [{ id: 3, name: 'Form2', stream: 'Normal' }, { id: 4, name: 'Form2', stream: 'Bilingual' }] };
-        if (statement.includes('FROM students WHERE currentClassLevel')) return { recordset: roster.map(id => ({ id })) };
+        if (statement.includes('FROM students WHERE "currentClassLevel"')) return { recordset: roster.map(id => ({ id })) };
         throw new Error('unexpected ' + statement);
     };
     const transaction = async () => ({ query: async (s, params) => writes.push({ s, p: pv(params) }), commit: async () => { committed = true; }, rollback: async () => {} });
@@ -46,10 +46,10 @@ test('applying enrols promoted and repeating students for the next year, in one 
     const r = await svc.apply({ id: 7 }, { classId: 2, yearId: 5, nextClassId: 4, decisions: { 1: 'promote', 2: 'promote', 3: 'repeat' } });
     assert.deepEqual([r.promoted, r.repeating, r.graduated, r.nextYear], [2, 1, 0, '2027/2028']);
     assert.equal(committed(), true);
-    const promote = writes.filter(w => w.s.includes('SET currentClassLevel = @cls'));
+    const promote = writes.filter(w => w.s.includes('SET "currentClassLevel" = @cls'));
     assert.equal(promote.length, 2);
     assert.deepEqual([promote[0].p.cls, promote[0].p.next], [4, 6], 'moved to the chosen class for the next year');
-    assert.match(writes.find(w => w.p.id === 3).s, /SET academicYearId = @next, promoted = 0/);
+    assert.match(writes.find(w => w.p.id === 3).s, /SET "academicYearId" = @next, promoted = @no/);
 });
 
 test('apply refuses without a next year, a missing decision, a stranger, or a class that is not one level up', async () => {

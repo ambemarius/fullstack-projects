@@ -41,7 +41,8 @@ test('the portal hides Laboratory until the profile says the teacher teaches pra
     const ctrl = fs.readFileSync(path.join(__dirname, '../controllers/staff/teacherCtrl.js'), 'utf8');
     assert.match(ctrl, /teachesPracticals: await Teacher\.teachesPracticals\(req\.userAuth\.id\)/);
     const model = fs.readFileSync(path.join(__dirname, '../model/staff/teacher.js'), 'utf8');
-    assert.match(model, /cst\.assignment_status = 'active' AND s\.has_lab = 1/);
+    // has_lab compared with the sql.Bit input @yes (true), so the SQL runs on SQL Server and PostgreSQL.
+    assert.match(model, /cst\.assignment_status = 'active' AND s\.has_lab = @yes/);
     const admin = fs.readFileSync(path.join(__dirname, '../views/admin-layout.ejs'), 'utf8');
     assert.match(admin, /<input type="checkbox" id="subHasLab"> Requires practicals \(laboratory\)/);
 });

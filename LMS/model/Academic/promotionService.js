@@ -6,6 +6,7 @@
 //            Promoted and repeating students are enrolled for the NEXT academic year, so a class's students can
 //            only be promoted once and a class promoted later never picks them up again. Graduates leave the
 //            class lists (withdrawn, with promoted = 1).
+// SQL runs on SQL Server and PostgreSQL: camelCase columns are quoted, flags set with sql.Bit inputs.
 const { sql, pool, poolConnect } = require('../../config/database');
 const { createReportCardService } = require('./reportCardService');
 
@@ -42,9 +43,9 @@ function createPromotionService({ query = defaultQuery, transaction = defaultTra
     async function context(classId, yearId) {
         const cls = (await query('SELECT id, name, section, stream, rank FROM classes WHERE id = @id', { id: [sql.Int, classId] })).recordset[0];
         if (!cls) throw fail(404, 'Class not found.');
-        const year = (await query('SELECT id, name, fromYear, toYear FROM academic_years WHERE id = @id', { id: [sql.Int, yearId] })).recordset[0];
+        const year = (await query('SELECT id, name, "fromYear", "toYear" FROM academic_years WHERE id = @id', { id: [sql.Int, yearId] })).recordset[0];
         if (!year) throw fail(404, 'Academic year not found.');
-        const nextYear = (await query(`SELECT TOP 1 id, name FROM academic_years WHERE fromYear > @from ORDER BY fromYear, id`,
+        const nextYear = (await query(`SELECT id, name FROM academic_years WHERE "fromYear" > @from ORDER BY "fromYear", id OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY`,
             { from: [sql.Int, year.fromYear] })).recordset[0] || null;
         const finalYear = cls.rank >= FINAL_RANK;
         // Classes one level up in the same section; the same stream first (Form 1 Bilingual -> Form 2 Bilingual).
@@ -97,8 +98,8 @@ function createPromotionService({ query = defaultQuery, transaction = defaultTra
         if (Object.values(decisions).includes('graduate') && !ctx.finalYear) throw fail(422, 'Only final-year students graduate.');
 
         // Only the class's students for the ending year (never someone already moved to the next year).
-        const roster = (await query(`SELECT id FROM students WHERE currentClassLevel = @class AND isWithdrawn = 0 AND (academicYearId IS NULL OR academicYearId = @year)`,
-            { class: [sql.Int, cId], year: [sql.Int, yId] })).recordset.map(r => r.id);
+        const roster = (await query(`SELECT id FROM students WHERE "currentClassLevel" = @class AND "isWithdrawn" = @no AND ("academicYearId" IS NULL OR "academicYearId" = @year)`,
+            { class: [sql.Int, cId], year: [sql.Int, yId], no: [sql.Bit, false] })).recordset.map(r => r.id);
         const ids = Object.keys(decisions).map(Number);
         const stranger = ids.find(id => !roster.includes(id));
         if (stranger) throw fail(409, `Student ${stranger} is no longer in this class for ${ctx.year.name}. Reload the preview.`);
@@ -110,10 +111,10 @@ function createPromotionService({ query = defaultQuery, transaction = defaultTra
         const counts = { promote: 0, repeat: 0, graduate: 0 };
         try {
             for (const [sid, d] of Object.entries(decisions)) {
-                const p = { id: [sql.Int, Number(sid)], next: [sql.Int, ctx.nextYear.id], cls: [sql.Int, nextClassId] };
-                if (d === 'promote') await tx.query('UPDATE students SET currentClassLevel = @cls, academicYearId = @next, promoted = 1 WHERE id = @id', p);
-                else if (d === 'repeat') await tx.query('UPDATE students SET academicYearId = @next, promoted = 0 WHERE id = @id', p);
-                else await tx.query('UPDATE students SET promoted = 1, isWithdrawn = 1 WHERE id = @id', p);
+                const p = { id: [sql.Int, Number(sid)], next: [sql.Int, ctx.nextYear.id], cls: [sql.Int, nextClassId], yes: [sql.Bit, true], no: [sql.Bit, false] };
+                if (d === 'promote') await tx.query('UPDATE students SET "currentClassLevel" = @cls, "academicYearId" = @next, promoted = @yes WHERE id = @id', p);
+                else if (d === 'repeat') await tx.query('UPDATE students SET "academicYearId" = @next, promoted = @no WHERE id = @id', p);
+                else await tx.query('UPDATE students SET promoted = @yes, "isWithdrawn" = @yes WHERE id = @id', p);
                 counts[d] += 1;
             }
             await tx.commit();

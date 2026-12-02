@@ -1,20 +1,28 @@
 const { sql, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 const bcrypt = require('bcrypt');
 
 const SALT_ROUNDS = 10;
+// SQL runs on SQL Server and PostgreSQL: camelCase columns are quoted ("firstName"), flags set and compared with
+// sql.Bit inputs (@yes / @no).
 
 function buildFullName(firstName, middleName, lastName) {
     return [firstName, middleName, lastName].filter(Boolean).join(' ');
 }
 
+// Columns returned by create (never the password hash).
+const CREATED = ['id', 'name', '"firstName"', '"middleName"', '"lastName"', 'email', 'phone', '"secondaryContactName"', '"secondaryContactPhone"',
+    '"employmentType"', 'section', 'status', 'role', '"createdAt"', 'address', '"idCardNo"', '"dateOfIssue"', 'gender', '"civilStatus"',
+    '"noOfChildren"', 'telephone', '"matriculeFile"'];
+
 const TeacherModel = {
-    _safeColumns: `id, name, firstName, middleName, lastName, email, phone, secondaryContactName, secondaryContactPhone, employmentType, section, status, role, createdAt, address, idCardNo, dateOfIssue, gender, civilStatus, noOfChildren, telephone, matriculeFile, school_id`,
+    _safeColumns: `id, name, "firstName", "middleName", "lastName", email, phone, "secondaryContactName", "secondaryContactPhone", "employmentType", section, status, role, "createdAt", address, "idCardNo", "dateOfIssue", gender, "civilStatus", "noOfChildren", telephone, "matriculeFile", school_id`,
 
     async create({ firstName, middleName, lastName, email, password, phone, secondaryContactName, secondaryContactPhone, employmentType, section, status, address, idCardNo, dateOfIssue, gender, civilStatus, noOfChildren, telephone, matriculeFile }) {
         await poolConnect;
         const name = buildFullName(firstName, middleName, lastName);
         const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
-        
+
         if (employmentType === 'Government' && !matriculeFile) {
             const err = new Error('Matricule file is required for Government teachers');
             err.statusCode = 400;
@@ -42,21 +50,19 @@ const TeacherModel = {
             .input('noOfChildren', sql.Int, noOfChildren || null)
             .input('telephone', sql.NVarChar(30), telephone || null)
             .input('matricule', sql.NVarChar(255), matriculeFile || null)
-            .query(`
-                INSERT INTO teachers (name, firstName, middleName, lastName, email, password, phone, secondaryContactName, secondaryContactPhone, employmentType, section, status, address, idCardNo, dateOfIssue, gender, civilStatus, noOfChildren, telephone, matriculeFile)
-                OUTPUT INSERTED.id, INSERTED.name, INSERTED.firstName, INSERTED.middleName, INSERTED.lastName,
-                       INSERTED.email, INSERTED.phone, INSERTED.secondaryContactName, INSERTED.secondaryContactPhone,
-                       INSERTED.employmentType, INSERTED.section, INSERTED.status, INSERTED.role, INSERTED.createdAt,
-                       INSERTED.address, INSERTED.idCardNo, INSERTED.dateOfIssue, INSERTED.gender, INSERTED.civilStatus, INSERTED.noOfChildren, INSERTED.telephone, INSERTED.matriculeFile
-                VALUES (@name, @firstName, @middleName, @lastName, @email, @password, @phone, @secondaryContactName, @secondaryContactPhone, @employmentType, @section, @status, @address, @idCardNo, @dateOfIssue, @gender, @civilStatus, @noOfChildren, @telephone, @matricule)
-            `);
+            .query(insertReturning(
+                `INSERT INTO teachers (name, "firstName", "middleName", "lastName", email, password, phone, "secondaryContactName", "secondaryContactPhone",
+                    "employmentType", section, status, address, "idCardNo", "dateOfIssue", gender, "civilStatus", "noOfChildren", telephone, "matriculeFile")`,
+                `VALUES (@name, @firstName, @middleName, @lastName, @email, @password, @phone, @secondaryContactName, @secondaryContactPhone,
+                    @employmentType, @section, @status, @address, @idCardNo, @dateOfIssue, @gender, @civilStatus, @noOfChildren, @telephone, @matricule)`,
+                CREATED));
         return result.recordset[0];
     },
 
     async getAll() {
         await poolConnect;
         const result = await pool.request()
-            .query(`SELECT ${this._safeColumns} FROM teachers ORDER BY lastName, firstName`);
+            .query(`SELECT ${this._safeColumns} FROM teachers ORDER BY "lastName", "firstName"`);
         return result.recordset;
     },
 
@@ -77,7 +83,8 @@ const TeacherModel = {
     async requirePasswordChange(id) {
         await poolConnect;
         try {
-            await pool.request().input('id', sql.Int, id).query('UPDATE teachers SET must_change_password = 1 WHERE id = @id');
+            await pool.request().input('id', sql.Int, id).input('yes', sql.Bit, true)
+                .query('UPDATE teachers SET must_change_password = @yes WHERE id = @id');
         } catch (err) {
             if (err.number !== 207) throw err;
         }
@@ -87,9 +94,9 @@ const TeacherModel = {
     async changeOwnPassword(id, plain) {
         await poolConnect;
         const hash = await bcrypt.hash(plain, SALT_ROUNDS);
-        const r = pool.request().input('id', sql.Int, id).input('password', sql.NVarChar(255), hash);
+        const r = pool.request().input('id', sql.Int, id).input('password', sql.NVarChar(255), hash).input('no', sql.Bit, false);
         try {
-            await r.query('UPDATE teachers SET password = @password, must_change_password = 0 WHERE id = @id');
+            await r.query('UPDATE teachers SET password = @password, must_change_password = @no WHERE id = @id');
         } catch (err) {
             if (err.number !== 207) throw err;
             await pool.request().input('id', sql.Int, id).input('password', sql.NVarChar(255), hash).query('UPDATE teachers SET password = @password WHERE id = @id');
@@ -134,12 +141,13 @@ const TeacherModel = {
         await poolConnect;
         const result = await pool.request()
             .input('id', sql.Int, id)
+            .input('yes', sql.Bit, true)
             .query(`SELECT CASE WHEN EXISTS (
                 SELECT 1 FROM class_subject_teachers cst
                 JOIN class_subjects cs ON cs.id = cst.class_subject_id
                 JOIN subjects s ON s.id = cs.subject_id
-                WHERE cst.teacher_id = @id AND cst.assignment_status = 'active' AND s.has_lab = 1) THEN 1 ELSE 0 END AS yes`);
-        return result.recordset[0].yes === 1;
+                WHERE cst.teacher_id = @id AND cst.assignment_status = 'active' AND s.has_lab = @yes) THEN 1 ELSE 0 END AS practicals`);
+        return result.recordset[0].practicals === 1;
     },
 
     verifyPassword(plain, hash) {
@@ -187,24 +195,24 @@ const TeacherModel = {
             .input('matriculeFile', sql.NVarChar(255), matriculeFile)
             .query(`
                 UPDATE teachers
-                SET name                 = COALESCE(@name, name),
-                    firstName            = COALESCE(@firstName, firstName),
-                    middleName           = COALESCE(@middleName, middleName),
-                    lastName             = COALESCE(@lastName, lastName),
-                    phone                = COALESCE(@phone, phone),
-                    secondaryContactName = COALESCE(@secondaryContactName, secondaryContactName),
-                    secondaryContactPhone = COALESCE(@secondaryContactPhone, secondaryContactPhone),
-                    employmentType       = COALESCE(@employmentType, employmentType),
-                    section              = COALESCE(@section, section),
-                    status               = COALESCE(@status, status),
-                    address              = COALESCE(@address, address),
-                    idCardNo             = COALESCE(@idCardNo, idCardNo),
-                    dateOfIssue          = COALESCE(@dateOfIssue, dateOfIssue),
-                    gender               = COALESCE(@gender, gender),
-                    civilStatus          = COALESCE(@civilStatus, civilStatus),
-                    noOfChildren         = COALESCE(@noOfChildren, noOfChildren),
-                    telephone            = COALESCE(@telephone, telephone),
-                    matriculeFile        = COALESCE(@matriculeFile, matriculeFile)
+                SET name                    = COALESCE(@name, name),
+                    "firstName"             = COALESCE(@firstName, "firstName"),
+                    "middleName"            = COALESCE(@middleName, "middleName"),
+                    "lastName"              = COALESCE(@lastName, "lastName"),
+                    phone                   = COALESCE(@phone, phone),
+                    "secondaryContactName"  = COALESCE(@secondaryContactName, "secondaryContactName"),
+                    "secondaryContactPhone" = COALESCE(@secondaryContactPhone, "secondaryContactPhone"),
+                    "employmentType"        = COALESCE(@employmentType, "employmentType"),
+                    section                 = COALESCE(@section, section),
+                    status                  = COALESCE(@status, status),
+                    address                 = COALESCE(@address, address),
+                    "idCardNo"              = COALESCE(@idCardNo, "idCardNo"),
+                    "dateOfIssue"           = COALESCE(@dateOfIssue, "dateOfIssue"),
+                    gender                  = COALESCE(@gender, gender),
+                    "civilStatus"           = COALESCE(@civilStatus, "civilStatus"),
+                    "noOfChildren"          = COALESCE(@noOfChildren, "noOfChildren"),
+                    telephone               = COALESCE(@telephone, telephone),
+                    "matriculeFile"         = COALESCE(@matriculeFile, "matriculeFile")
                 WHERE id = @id;
                 SELECT ${this._safeColumns} FROM teachers WHERE id = @id;
             `);
@@ -216,7 +224,7 @@ const TeacherModel = {
         await pool.request()
             .input('id', sql.Int, id)
             .input('status', sql.NVarChar(20), status)
-            .query("UPDATE teachers SET status = @status WHERE id = @id; SELECT @@ROWCOUNT AS changed");
+            .query('UPDATE teachers SET status = @status WHERE id = @id');
     },
 
     // Teachers are referenced by classes, exams and timetables; withdrawing keeps that history intact
