@@ -9,6 +9,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { sql, pool, poolConnect } = require('../../config/database');
+const { insertReturning, upsert } = require('../../config/sqlDialect');
+// SQL runs on SQL Server and PostgreSQL: upserts through upsert() (MERGE / ON CONFLICT), times passed from JS,
+// numbers and dates read as the drivers return them, camelCase columns quoted, flags as sql.Bit inputs.
 const { buildReportCards, DEFAULT_CONFIG } = require('../../utils/reportCardEngine');
 const { TEMPLATE_IDS } = require('../../utils/reportCardTemplates');
 
@@ -128,9 +131,10 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
         const params = { school: [sql.Int, schoolId], actor: [sql.Int, actor.id] };
         for (const [field, max] of Object.entries(SETTINGS_FIELDS)) params[field] = [sql.NVarChar(max), values[field]];
         const fields = Object.keys(SETTINGS_FIELDS);
-        await writeTx(query => query(`MERGE report_card_settings WITH (HOLDLOCK) AS t USING (SELECT @school AS school_id) AS s ON t.school_id = s.school_id
-            WHEN MATCHED THEN UPDATE SET ${fields.map(f => `${f} = @${f}`).join(', ')}, updated_by = @actor, updated_at = SYSUTCDATETIME()
-            WHEN NOT MATCHED THEN INSERT (school_id, ${fields.join(', ')}, updated_by) VALUES (@school, ${fields.map(f => '@' + f).join(', ')}, @actor);`, params));
+        params.now = [sql.DateTime2, new Date()];
+        await writeTx(query => query(upsert('report_card_settings', ['school_id'],
+            { school_id: '@school', ...Object.fromEntries(fields.map(f => [f, '@' + f])), updated_by: '@actor' },
+            `${fields.map(f => `${f} = @${f}`).join(', ')}, updated_by = @actor, updated_at = @now`), params));
         return getSettings(schoolId);
     }
 
@@ -139,10 +143,9 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
         const column = { logo: 'logo_file', signature: 'signature_file' }[kind];
         if (!column) throw fail(422, 'Unknown image.');
         await schoolRow(schoolId);
-        await writeTx(query => query(`MERGE report_card_settings WITH (HOLDLOCK) AS t USING (SELECT @school AS school_id) AS s ON t.school_id = s.school_id
-            WHEN MATCHED THEN UPDATE SET ${column} = @file, updated_by = @actor, updated_at = SYSUTCDATETIME()
-            WHEN NOT MATCHED THEN INSERT (school_id, ${column}, updated_by) VALUES (@school, @file, @actor);`,
-        { school: [sql.Int, schoolId], file: [sql.NVarChar(200), fileName], actor: [sql.Int, actor.id] }));
+        await writeTx(query => query(upsert('report_card_settings', ['school_id'], { school_id: '@school', [column]: '@file', updated_by: '@actor' },
+            `${column} = @file, updated_by = @actor, updated_at = @now`),
+        { school: [sql.Int, schoolId], file: [sql.NVarChar(200), fileName], actor: [sql.Int, actor.id], now: [sql.DateTime2, new Date()] }));
         return getSettings(schoolId);
     }
 
@@ -151,10 +154,9 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
         if (!TEMPLATE_IDS.includes(template)) throw fail(422, 'Choose a report card template.');
         await schoolRow(schoolId);
         try {
-            await writeTx(query => query(`MERGE report_card_settings WITH (HOLDLOCK) AS t USING (SELECT @school AS school_id) AS s ON t.school_id = s.school_id
-                WHEN MATCHED THEN UPDATE SET card_template = @template, updated_by = @actor, updated_at = SYSUTCDATETIME()
-                WHEN NOT MATCHED THEN INSERT (school_id, card_template, updated_by) VALUES (@school, @template, @actor);`,
-            { school: [sql.Int, schoolId], template: [sql.NVarChar(20), template], actor: [sql.Int, actor.id] }));
+            await writeTx(query => query(upsert('report_card_settings', ['school_id'], { school_id: '@school', card_template: '@template', updated_by: '@actor' },
+                'card_template = @template, updated_by = @actor, updated_at = @now'),
+            { school: [sql.Int, schoolId], template: [sql.NVarChar(20), template], actor: [sql.Int, actor.id], now: [sql.DateTime2, new Date()] }));
         } catch (error) {
             if (error.number === 207) throw fail(409, 'Saving a default template needs a database update (migration 020). You can still choose a template each time you print.');
             throw error;
@@ -164,8 +166,8 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
 
     async function getReopening(schoolId, { yearId }) {
         const y = id(yearId, 'academic year');
-        const rows = (await read('SELECT term, CONVERT(char(10), reopening_date, 23) AS reopening_date FROM report_card_terms WHERE school_id = @school AND academic_year_id = @year',
-            { school: [sql.Int, schoolId], year: [sql.Int, y] })).recordset;
+        const rows = (await read('SELECT term, reopening_date FROM report_card_terms WHERE school_id = @school AND academic_year_id = @year',
+            { school: [sql.Int, schoolId], year: [sql.Int, y] })).recordset.map(r => ({ ...r, reopening_date: toIso(r.reopening_date) }));
         return Object.fromEntries(TERMS.map(t => [t, rows.find(r => r.term === t)?.reopening_date || null]));
     }
 
@@ -174,11 +176,10 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
         await writeTx(async query => {
             const year = (await query('SELECT id FROM academic_years WHERE id = @year', { year: [sql.Int, y] })).recordset[0];
             if (!year) throw fail(404, 'Academic year not found.');
-            await query(`MERGE report_card_terms WITH (HOLDLOCK) AS x USING (SELECT @school AS school_id, @year AS academic_year_id, @term AS term) AS s
-                ON x.school_id = s.school_id AND x.academic_year_id = s.academic_year_id AND x.term = s.term
-                WHEN MATCHED THEN UPDATE SET reopening_date = @date, updated_by = @actor, updated_at = SYSUTCDATETIME()
-                WHEN NOT MATCHED THEN INSERT (school_id, academic_year_id, term, reopening_date, updated_by) VALUES (@school, @year, @term, @date, @actor);`,
-            { school: [sql.Int, schoolId], year: [sql.Int, y], term: [sql.NVarChar(10), t], date: [sql.Date, date], actor: [sql.Int, actor.id] });
+            await query(upsert('report_card_terms', ['school_id', 'academic_year_id', 'term'],
+                { school_id: '@school', academic_year_id: '@year', term: '@term', reopening_date: '@date', updated_by: '@actor' },
+                'reopening_date = @date, updated_by = @actor, updated_at = @now'),
+            { school: [sql.Int, schoolId], year: [sql.Int, y], term: [sql.NVarChar(10), t], date: [sql.Date, date], actor: [sql.Int, actor.id], now: [sql.DateTime2, new Date()] });
         });
         return getReopening(schoolId, { yearId: y });
     }
@@ -224,7 +225,7 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
             await query('DELETE FROM report_card_group_subjects WHERE school_id = @school', school);
             await query('DELETE FROM report_card_groups WHERE school_id = @school', school);
             for (const [order, g] of clean.entries()) {
-                const groupId = (await query(`INSERT INTO report_card_groups (school_id, name, display_order, min_rows) OUTPUT INSERTED.id VALUES (@school, @name, @order, @min)`,
+                const groupId = (await query(insertReturning('INSERT INTO report_card_groups (school_id, name, display_order, min_rows)', 'VALUES (@school, @name, @order, @min)', ['id']),
                     { ...school, name: [sql.NVarChar(80), g.name], order: [sql.SmallInt, order + 1], min: [sql.SmallInt, g.minRows] })).recordset[0].id;
                 for (const [i, subjectId] of g.subjects.entries()) {
                     await query('INSERT INTO report_card_group_subjects (school_id, subject_id, group_id, display_order) VALUES (@school, @subject, @group, @order)',
@@ -248,14 +249,15 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
     }
     // Students currently in the class who are not withdrawn (and not recorded against another year).
     async function classStudents(classId, yearId) {
-        return (await read(`SELECT id, matricule, firstName, middleName, lastName, CONVERT(char(10), dateOfBirth, 23) AS dateOfBirth, address, parentName
-            FROM students WHERE currentClassLevel = @class AND isWithdrawn = 0 AND (academicYearId IS NULL OR academicYearId = @year)
-            ORDER BY lastName, firstName, id`, { class: [sql.Int, classId], year: [sql.Int, yearId] })).recordset;
+        return (await read(`SELECT id, matricule, "firstName", "middleName", "lastName", "dateOfBirth", address, "parentName"
+            FROM students WHERE "currentClassLevel" = @class AND "isWithdrawn" = @no AND ("academicYearId" IS NULL OR "academicYearId" = @year)
+            ORDER BY "lastName", "firstName", id`, { class: [sql.Int, classId], year: [sql.Int, yearId], no: [sql.Bit, false] })).recordset
+            .map(st => ({ ...st, dateOfBirth: toIso(st.dateOfBirth) }));
     }
     async function studentRecords(schoolId, classId, yearId, tm) {
         const rows = (await read(`SELECT r.student_id, r.is_repeater, r.council_attendance, r.warnings, r.suspensions, r.council_remark
             FROM report_card_student_terms r JOIN students s ON s.id = r.student_id
-            WHERE r.school_id = @school AND r.academic_year_id = @year AND r.term = @term AND s.currentClassLevel = @class`,
+            WHERE r.school_id = @school AND r.academic_year_id = @year AND r.term = @term AND s."currentClassLevel" = @class`,
         { school: [sql.Int, schoolId], year: [sql.Int, yearId], term: [sql.NVarChar(10), tm], class: [sql.Int, classId] })).recordset;
         return new Map(rows.map(r => [r.student_id, r]));
     }
@@ -296,16 +298,14 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
         if (stranger) throw fail(422, `Student ${stranger.studentId} is not in this class.`);
         await writeTx(async query => {
             for (const r of records) {
-                await query(`MERGE report_card_student_terms WITH (HOLDLOCK) AS t
-                    USING (SELECT @school AS school_id, @student AS student_id, @year AS academic_year_id, @term AS term) AS s
-                    ON t.school_id = s.school_id AND t.student_id = s.student_id AND t.academic_year_id = s.academic_year_id AND t.term = s.term
-                    WHEN MATCHED THEN UPDATE SET is_repeater = @rep, council_attendance = @council, warnings = @warnings, suspensions = @susp,
-                        council_remark = @remark, updated_by = @actor, updated_at = SYSUTCDATETIME()
-                    WHEN NOT MATCHED THEN INSERT (school_id, student_id, academic_year_id, term, is_repeater, council_attendance, warnings, suspensions, council_remark, updated_by)
-                        VALUES (@school, @student, @year, @term, @rep, @council, @warnings, @susp, @remark, @actor);`, {
+                await query(upsert('report_card_student_terms', ['school_id', 'student_id', 'academic_year_id', 'term'],
+                    { school_id: '@school', student_id: '@student', academic_year_id: '@year', term: '@term', is_repeater: '@rep', council_attendance: '@council',
+                      warnings: '@warnings', suspensions: '@susp', council_remark: '@remark', updated_by: '@actor' },
+                    `is_repeater = @rep, council_attendance = @council, warnings = @warnings, suspensions = @susp,
+                        council_remark = @remark, updated_by = @actor, updated_at = @now`), {
                     school: [sql.Int, cls.school_id], student: [sql.Int, r.studentId], year: [sql.Int, yearId], term: [sql.NVarChar(10), tm],
                     rep: [sql.Bit, r.isRepeater], council: [sql.SmallInt, r.councilAttendance], warnings: [sql.SmallInt, r.warnings],
-                    susp: [sql.SmallInt, r.suspensions], remark: [sql.NVarChar(120), r.remark], actor: [sql.Int, actor.id],
+                    susp: [sql.SmallInt, r.suspensions], remark: [sql.NVarChar(120), r.remark], actor: [sql.Int, actor.id], now: [sql.DateTime2, new Date()],
                 });
             }
         });
@@ -323,28 +323,33 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
         const [year, settings, reopening, students, records] = await Promise.all([
             yearInfo(yearId), getSettings(schoolId), getReopening(schoolId, { yearId }), classStudents(classId, yearId), studentRecords(schoolId, classId, yearId, tm),
         ]);
+        // The teacher printed for a subject: its first active assignment (ROW_NUMBER instead of OUTER APPLY … TOP 1).
         const subjects = (await read(`SELECT cs.id, s.id AS subject_id, s.name,
-                CONVERT(float, COALESCE(NULLIF(cs.coefficient, 0), NULLIF(s.coefficient, 0), 1)) AS coefficient,
+                COALESCE(NULLIF(cs.coefficient, 0), NULLIF(s.coefficient, 0), 1) AS coefficient,
                 gs.group_id, COALESCE(gs.display_order, 0) AS display_order, tch.name AS teacher_name
             FROM class_subjects cs
             JOIN subjects s ON s.id = cs.subject_id
             LEFT JOIN report_card_group_subjects gs ON gs.school_id = @school AND gs.subject_id = s.id
-            OUTER APPLY (SELECT TOP 1 t.name FROM class_subject_teachers cst JOIN teachers t ON t.id = cst.teacher_id
-                         WHERE cst.class_subject_id = cs.id AND cst.assignment_status = 'active' ORDER BY cst.id) tch
-            WHERE cs.class_id = @class ORDER BY COALESCE(gs.display_order, 0), s.name`, p)).recordset;
+            LEFT JOIN (SELECT cst.class_subject_id, t.name, ROW_NUMBER() OVER (PARTITION BY cst.class_subject_id ORDER BY cst.id) AS rn
+                       FROM class_subject_teachers cst JOIN teachers t ON t.id = cst.teacher_id
+                       WHERE cst.assignment_status = 'active') tch ON tch.class_subject_id = cs.id AND tch.rn = 1
+            WHERE cs.class_id = @class ORDER BY COALESCE(gs.display_order, 0), s.name`, p)).recordset
+            .map(x => ({ ...x, coefficient: Number(x.coefficient) }));
         const groups = (await read('SELECT id, name, display_order, min_rows FROM report_card_groups WHERE school_id = @school ORDER BY display_order, id', p)).recordset;
-        const scores = (await read(`SELECT ss.student_id, ss.class_subject_id, ss.term, ss.sequence, CONVERT(float, ss.score) AS score, CONVERT(float, ss.max_score) AS max_score
+        const scores = (await read(`SELECT ss.student_id, ss.class_subject_id, ss.term, ss.sequence, ss.score, ss.max_score
             FROM subject_scores ss JOIN class_subjects cs ON cs.id = ss.class_subject_id
             WHERE cs.class_id = @class AND ss.academic_year_id = @year`, p)).recordset;
-        const owingRows = (await read(`SELECT c.student_id, CONVERT(float, SUM(CONVERT(decimal(38,0), c.amount) - COALESCE(paid.total, 0))) AS owing
+        // Each charge of the year minus its payments that were not reversed; cancelled charges are left out.
+        const owingRows = (await read(`SELECT c.student_id, SUM(CAST(c.amount AS DECIMAL(38,0)) - COALESCE(paid.total, 0)) AS owing
             FROM finance_charges c
-            JOIN students st ON st.id = c.student_id AND st.currentClassLevel = @class
+            JOIN students st ON st.id = c.student_id AND st."currentClassLevel" = @class
             LEFT JOIN finance_cancellations x ON x.school_id = c.school_id AND x.charge_id = c.id
-            OUTER APPLY (SELECT SUM(CONVERT(decimal(38,0), f.amount)) AS total FROM finance_payments f
-                         WHERE f.school_id = c.school_id AND f.charge_id = c.id
-                           AND NOT EXISTS (SELECT 1 FROM finance_reversals r WHERE r.school_id = f.school_id AND r.payment_id = f.id)) paid
+            LEFT JOIN (SELECT f.charge_id, SUM(CAST(f.amount AS DECIMAL(38,0))) AS total FROM finance_payments f
+                       WHERE f.school_id = @school
+                         AND NOT EXISTS (SELECT 1 FROM finance_reversals r WHERE r.school_id = f.school_id AND r.payment_id = f.id)
+                       GROUP BY f.charge_id) paid ON paid.charge_id = c.id
             WHERE c.school_id = @school AND c.year_id = @year AND x.charge_id IS NULL
-            GROUP BY c.student_id`, p)).recordset;
+            GROUP BY c.student_id`, p)).recordset.map(o => ({ ...o, owing: Number(o.owing) }));
         const absent = await absences(schoolId, { classId, yearId, term: tm });
 
         // Subject bands: configured ones, plus a catch-all for subjects not assigned to a band.

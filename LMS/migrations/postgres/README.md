@@ -109,7 +109,8 @@ Most T-SQL has a form both accept (first converted module: `model/notifications/
 | `DELETE … OUTPUT DELETED.id` to test success | plain `DELETE`, check `rowsAffected` |
 | `INSERT … OUTPUT INSERTED.id` (needs the new id) | `insertReturning(insert, values, ['id'])` from `config/sqlDialect.js` |
 | `DELETE …; SELECT @@ROWCOUNT` | plain `DELETE`, then `rowsChanged(result)` from `config/sqlDialect.js` |
-| `MERGE … OUTPUT INSERTED.*` (upsert) | no common form: `INSERT … ON CONFLICT (…) DO UPDATE … RETURNING *` on PostgreSQL (its `MERGE` has no `RETURNING` before 17), `MERGE` on SQL Server |
+| `MERGE t WITH (HOLDLOCK) … WHEN MATCHED … WHEN NOT MATCHED …` (upsert) | `upsert(table, keys, values, update)` from `config/sqlDialect.js`: `MERGE` on SQL Server, `INSERT … ON CONFLICT (keys) DO UPDATE` on PostgreSQL (needs a unique key on `keys`) |
+| `MERGE … OUTPUT INSERTED.*` (upsert returning the row) | no common form: `INSERT … ON CONFLICT (…) DO UPDATE … RETURNING *` on PostgreSQL (its `MERGE` has no `RETURNING` before 17), `MERGE` on SQL Server |
 | `IF NOT EXISTS (…) INSERT … VALUES (@a, @b)` | `INSERT … SELECT v.a, v.b FROM (VALUES (@a, @b)) AS v (a, b) WHERE NOT EXISTS (… = v.a …)` |
 | `ORDER BY d DESC` on a nullable column | `ORDER BY CASE WHEN d IS NULL THEN 1 ELSE 0 END, d DESC` (SQL Server puts NULLs last in DESC, PostgreSQL first) |
 | legacy `createTable()` / `migrate()` DDL | `if (engine === 'postgres') return;` and `-- portable-sql: ignore` in the SQL |

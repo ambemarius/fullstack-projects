@@ -11,7 +11,25 @@ function insertReturning(insert, values, columns = ['*']) {
     return `${insert} OUTPUT ${columns.map(c => (c === '*' ? 'INSERTED.*' : `INSERTED.${c}`)).join(', ')} ${values}`;
 }
 
+// Insert a row, or update it when its key already exists (one statement, safe under concurrency):
+//   SQL Server  MERGE t WITH (HOLDLOCK) USING (SELECT <key values>) … WHEN MATCHED THEN UPDATE … WHEN NOT MATCHED THEN INSERT …
+//   PostgreSQL  INSERT INTO t (…) VALUES (…) ON CONFLICT (<key columns>) DO UPDATE SET …   (needs a unique key on them)
+// values: { column: sql expression } in insert order, keys included, e.g. { school_id: '@school', card_template: '@template' }
+// keys: the key columns; update: the SET list used when the row exists, e.g. 'card_template = @template, updated_at = @now'
+function upsert(table, keys, values, update) {
+    const columns = Object.keys(values);
+    const list = columns.map(c => values[c]).join(', ');
+    if (engine === 'postgres') {
+        return `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${list}) ON CONFLICT (${keys.join(', ')}) DO UPDATE SET ${update}`;
+    }
+    return `MERGE ${table} WITH (HOLDLOCK) AS t -- portable-sql: ignore (SQL Server branch)
+        USING (SELECT ${keys.map(k => `${values[k]} AS ${k}`).join(', ')}) AS s
+        ON ${keys.map(k => `t.${k} = s.${k}`).join(' AND ')}
+        WHEN MATCHED THEN UPDATE SET ${update}
+        WHEN NOT MATCHED THEN INSERT (${columns.join(', ')}) VALUES (${list});`;
+}
+
 // Total rows changed by every statement of a query result (DELETE / UPDATE success checks).
 const rowsChanged = result => (result.rowsAffected || []).reduce((sum, n) => sum + n, 0);
 
-module.exports = { engine, insertReturning, rowsChanged };
+module.exports = { engine, insertReturning, upsert, rowsChanged };

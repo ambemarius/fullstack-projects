@@ -72,7 +72,8 @@ test('class broadsheet grades averages out of 20 with the bulletin remarks, one 
     assert.equal((header.match(/<th>/g) || []).length, 4);
     const ctrl = fs.readFileSync(path.join(__dirname, '../controllers/academic/reportCardCtrl.js'), 'utf8');
     assert.match(ctrl, /const passThreshold = 10;/);
-    assert.match(ctrl, /\(s\.academicYearId IS NULL OR s\.academicYearId = @academicYearId\)/);
+    // Same roster rule as before the PostgreSQL conversion; the camelCase column is now quoted.
+    assert.match(ctrl, /\(s\."academicYearId" IS NULL OR s\."academicYearId" = @academicYearId\)/);
 });
 
 test('teacher panel: sidebar of sections, dashboard first, each section keeps the elements its scripts use', () => {

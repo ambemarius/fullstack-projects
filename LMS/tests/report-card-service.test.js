@@ -23,7 +23,7 @@ function fakeRead({ groups = [], members = [], records = [], settings = null } =
         if (statement.includes('FROM schools WHERE id')) return r([{ id: 1, name: 'LYCEE BATOURI' }]);
         if (statement.includes('FROM report_card_settings')) return r(settings ? [settings] : []);
         if (statement.includes('FROM report_card_terms')) return r([{ term: 'Second', reopening_date: '2027-01-04' }]);
-        if (statement.includes('FROM students WHERE currentClassLevel')) return r([
+        if (statement.includes('FROM students WHERE "currentClassLevel"')) return r([
             { id: 95, matricule: 'STU-01', firstName: 'Kima', middleName: null, lastName: 'Nkeng', dateOfBirth: '2010-03-02', address: 'Batouri', parentName: 'P' },
             { id: 96, matricule: 'STU-02', firstName: 'Nkechi', middleName: null, lastName: 'Taku', dateOfBirth: null, address: null, parentName: 'Mrs Taku' },
         ]);

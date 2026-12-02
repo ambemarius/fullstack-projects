@@ -67,15 +67,17 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
         .input('classId', sql.Int, +classId)
         .input('term', sql.NVarChar(10), term)
         .input('academicYearId', sql.Int, +academicYearId)
+        .input('no', sql.Bit, false)
+        // SQL Server and PostgreSQL: camelCase columns and aliases quoted, the withdrawn flag as a sql.Bit input.
         .query(`
-            SELECT s.id AS studentId, s.firstName, s.middleName, s.lastName, s.matricule, s.sex,
-                   cs.id AS classSubjectId, subj.name AS subjectName, subj.code AS subjectCode,
+            SELECT s.id AS "studentId", s."firstName", s."middleName", s."lastName", s.matricule, s.sex,
+                   cs.id AS "classSubjectId", subj.name AS "subjectName", subj.code AS "subjectCode",
                    cs.coefficient,
                    ss1.score AS seq1, ss1.max_score AS max1,
                    ss2.score AS seq2, ss2.max_score AS max2,
                    subj.passmark
             FROM students s
-            JOIN class_subjects cs ON cs.class_id = s.currentClassLevel
+            JOIN class_subjects cs ON cs.class_id = s."currentClassLevel"
             JOIN subjects subj ON subj.id = cs.subject_id
             LEFT JOIN subject_scores ss1 ON ss1.student_id = s.id
                 AND ss1.class_subject_id = cs.id
@@ -87,10 +89,10 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
                 AND ss2.academic_year_id = @academicYearId
                 AND ss2.term = @term
                 AND ss2.sequence = 2
-            WHERE s.currentClassLevel = @classId
-              AND s.isWithdrawn = 0
-              AND (s.academicYearId IS NULL OR s.academicYearId = @academicYearId) -- same roster as mark sheets and bulletins
-            ORDER BY s.lastName, s.firstName, subj.name
+            WHERE s."currentClassLevel" = @classId
+              AND s."isWithdrawn" = @no
+              AND (s."academicYearId" IS NULL OR s."academicYearId" = @academicYearId) -- same roster as mark sheets and bulletins
+            ORDER BY s."lastName", s."firstName", subj.name
         `);
 
     })();
