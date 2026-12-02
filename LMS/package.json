@@ -12,6 +12,7 @@
     "check:practice": "node scripts/checkSchoolPractice.js",
     "check:ui": "node scripts/checkUiRoutes.js",
     "migrate:pg": "node scripts/migratePostgres.js --production",
+    "check:portable-sql": "node scripts/checkPortableSql.js",
     "setup": "node scripts/setupAcademic.js",
     "seed": "node scripts/seedAdmin.js",
     "seed:demo": "node scripts/seedDemo.js",

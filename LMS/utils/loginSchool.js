@@ -21,7 +21,7 @@ async function resolveLoginSchool(schoolCode, read = defaultRead) {
         if (!school || school.status !== 'active') throw fail(401, 'Invalid login credentials');
         return { id: school.id, code: school.code, name: school.name };
     }
-    const active = (await read("SELECT TOP (2) id, code, name FROM schools WHERE status = 'active' ORDER BY id", {})).recordset;
+    const active = (await read("SELECT id, code, name FROM schools WHERE status = 'active' ORDER BY id OFFSET 0 ROWS FETCH NEXT 2 ROWS ONLY", {})).recordset;
     if (active.length === 1) return { id: active[0].id, code: active[0].code, name: active[0].name };
     throw fail(400, 'Enter your school code.');
 }

@@ -10,11 +10,13 @@ exports.listDutiesCtrl = asyncHandler(async (_req, res) => {
     const { pool, poolConnect } = require('../../config/database');
     await poolConnect;
     const people = await pool.request().query(`
-        SELECT 'teacher' AS staffType, id AS staffId, name, email, status FROM teachers WHERE status = 'active'
+        SELECT 'teacher' AS "staffType", id AS "staffId", name, email, status FROM teachers WHERE status = 'active'
         UNION ALL
         SELECT 'auxiliary', id, name, email, status FROM auxiliary_staff WHERE status IN ('active', 'pending')
         ORDER BY name`);
-    const classes = await pool.request().query(`SELECT id, section + ' — ' + name + COALESCE(' (' + NULLIF(stream, 'Normal') + ')', '') AS label
+    // "Anglophone — Form 3 (A)"; no brackets for the Normal stream or none (SQL Server and PostgreSQL).
+    const classes = await pool.request().query(`SELECT id, CONCAT(section, ' — ', name,
+            CASE WHEN stream IS NULL OR stream = 'Normal' THEN '' ELSE CONCAT(' (', stream, ')') END) AS label
         FROM classes ORDER BY section, rank, name`);
     const byDuty = await StaffDuty.classesByDuty();
     const departments = await StaffDuty.departmentsByDuty();

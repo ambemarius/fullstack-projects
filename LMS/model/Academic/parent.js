@@ -1,4 +1,5 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+// SQL runs on SQL Server and PostgreSQL: camelCase columns and aliases are quoted ("firstName").
+const { sql, engine, pool, poolConnect } = require('../../config/database');
 const bcrypt = require('bcrypt');
 
 const SALT_ROUNDS = 12;
@@ -49,10 +50,14 @@ const Parent = {
             .input('email', sql.NVarChar(255), email || null)
             .input('phone', sql.NVarChar(20), phone)
             .input('password', sql.NVarChar(255), hash)
-            .query(`INSERT INTO parents (firstName, lastName, email, phone, password)
-                    OUTPUT INSERTED.id, INSERTED.firstName, INSERTED.lastName, INSERTED.email, INSERTED.phone,
-                           INSERTED.status, INSERTED.created_at
-                    VALUES (@firstName, @lastName, @email, @phone, @password)`);
+            .query(engine === 'postgres'
+                ? `INSERT INTO parents ("firstName", "lastName", email, phone, password)
+                   VALUES (@firstName, @lastName, @email, @phone, @password)
+                   RETURNING id, "firstName", "lastName", email, phone, status, created_at`
+                : `INSERT INTO parents ("firstName", "lastName", email, phone, password)
+                   OUTPUT INSERTED.id, INSERTED."firstName", INSERTED."lastName", INSERTED.email, INSERTED.phone,
+                          INSERTED.status, INSERTED.created_at
+                   VALUES (@firstName, @lastName, @email, @phone, @password)`);
         return result.recordset[0];
     },
 
@@ -64,12 +69,13 @@ const Parent = {
         await poolConnect;
         const result = await pool.request()
             .input('parentId', sql.Int, parentId)
-            .query(`SELECT s.id, s.firstName, s.middleName, s.lastName, s.matricule, s.sex,
-                           s.currentClassLevel, c.name AS className, c.section, ps.relationship
+            .input('no', sql.Bit, false)
+            .query(`SELECT s.id, s."firstName", s."middleName", s."lastName", s.matricule, s.sex,
+                           s."currentClassLevel", c.name AS "className", c.section, ps.relationship
                     FROM parent_students ps
                     JOIN students s ON s.id = ps.student_id
-                    LEFT JOIN classes c ON c.id = s.currentClassLevel
-                    WHERE ps.parent_id = @parentId AND s.isWithdrawn = 0`);
+                    LEFT JOIN classes c ON c.id = s."currentClassLevel"
+                    WHERE ps.parent_id = @parentId AND s."isWithdrawn" = @no`);
         return result.recordset;
     },
 
@@ -89,9 +95,9 @@ const Parent = {
             .input('studentId', sql.Int, studentId)
             .input('relationship', sql.NVarChar(30), relationship)
             .input('linkedByAdminId', sql.Int, linkedByAdminId)
-            .query(`IF NOT EXISTS (SELECT 1 FROM parent_students WHERE parent_id = @parentId AND student_id = @studentId)
-                    INSERT INTO parent_students (parent_id, student_id, relationship, linked_by_admin_id)
-                    VALUES (@parentId, @studentId, @relationship, @linkedByAdminId)`);
+            .query(`INSERT INTO parent_students (parent_id, student_id, relationship, linked_by_admin_id)
+                    SELECT @parentId, @studentId, @relationship, @linkedByAdminId
+                    WHERE NOT EXISTS (SELECT 1 FROM parent_students WHERE parent_id = @parentId AND student_id = @studentId)`);
     },
 
     async unlinkChild(parentId, studentId) {

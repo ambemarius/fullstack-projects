@@ -28,14 +28,20 @@ router.get('/search', searchLimit, async (req, res, next) => {
         const q = String(req.query.q || '').trim().replace(/\s+/g, ' ').slice(0, 60);
         // LIKE wildcards typed by the visitor are matched literally ("!" is the escape character).
         const like = '%' + q.replace(/[!%_[]/g, ch => '!' + ch) + '%';
-        const rows = (await queryFor(req)(`SELECT TOP (300) s.code, s.name, r.address, rg.name AS region, d.name AS division
+        // Runs on SQL Server and PostgreSQL: the latest approved sign-up per school by ROW_NUMBER (instead of
+        // OUTER APPLY … TOP 1, with unreviewed rows last on both), LOWER() so the search ignores case on both.
+        const rows = (await queryFor(req)(`SELECT s.code, s.name, r.address, rg.name AS region, d.name AS division
             FROM schools s
-            OUTER APPLY (SELECT TOP 1 x.address, x.region_id, x.division_id FROM school_signup_requests x
-                         WHERE x.activated_school_id = s.id ORDER BY x.reviewed_at DESC) r
+            LEFT JOIN (SELECT x.activated_school_id, x.address, x.region_id, x.division_id,
+                              ROW_NUMBER() OVER (PARTITION BY x.activated_school_id
+                                                 ORDER BY CASE WHEN x.reviewed_at IS NULL THEN 1 ELSE 0 END, x.reviewed_at DESC) AS rn
+                       FROM school_signup_requests x WHERE x.activated_school_id IS NOT NULL) r
+                   ON r.activated_school_id = s.id AND r.rn = 1
             LEFT JOIN regions rg ON rg.id = r.region_id
             LEFT JOIN divisions d ON d.id = r.division_id
-            WHERE s.status = 'active' AND (s.name LIKE @like ESCAPE '!' OR s.code LIKE @like ESCAPE '!')
-            ORDER BY CASE WHEN s.name LIKE @start ESCAPE '!' THEN 0 ELSE 1 END, s.name`,
+            WHERE s.status = 'active' AND (LOWER(s.name) LIKE LOWER(@like) ESCAPE '!' OR LOWER(s.code) LIKE LOWER(@like) ESCAPE '!')
+            ORDER BY CASE WHEN LOWER(s.name) LIKE LOWER(@start) ESCAPE '!' THEN 0 ELSE 1 END, s.name
+            OFFSET 0 ROWS FETCH NEXT 300 ROWS ONLY`,
         { like: [sql.NVarChar(130), like], start: [sql.NVarChar(130), like.slice(1)] })).recordset;
         res.json({ status: 'success', data: rows.map(r => ({ code: r.code, name: r.name, place: [r.division, r.region].filter(Boolean).join(' · ') })) });
     } catch (err) { next(err); }

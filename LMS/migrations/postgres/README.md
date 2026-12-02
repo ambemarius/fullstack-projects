@@ -99,7 +99,12 @@ Most T-SQL has a form both accept (first converted module: `model/notifications/
 | `DELETE … OUTPUT DELETED.id` to test success | plain `DELETE`, check `rowsAffected` |
 | `INSERT … OUTPUT INSERTED.id` (needs the new id) | no common form: `engine === 'postgres' ? '… RETURNING id' : 'OUTPUT INSERTED.id …'` (`engine` from `config/database`) |
 
-Quoted camelCase columns (`"firstName"`) work on SQL Server too.
+Quoted camelCase columns (`"firstName"`) and aliases (`AS "staffType"`) work on SQL Server too. Unquoted,
+PostgreSQL returns them in lower case (`stafftype`) and the JS reading `row.staffType` gets `undefined`.
+
+`npm run check:portable-sql` lists what still will not run on PostgreSQL (unquoted camelCase columns and
+aliases, flags compared with 0/1, T-SQL-only syntax); `-- --summary` gives one line per file. Pass a file
+or folder to check one module: `node scripts/checkPortableSql.js model/Academic/parent.js`.
 
 ## Row-level security: the app must not connect as a superuser
 
