@@ -42,14 +42,14 @@ test('helpers: weekday and lesson length', () => {
 
 test('only the lesson’s teacher (within 7 days) or a discipline master can open a register; never for a future date', async () => {
     const { log, beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('FROM dbo.timetables t')) return { recordset: [lesson] };
-        if (statement.includes('SELECT id FROM dbo.attendance_registers')) return { recordset: [] };
-        if (statement.includes('INSERT dbo.attendance_registers')) return { recordset: [{ id: 90 }] };
+        if (statement.includes('FROM timetables t')) return { recordset: [lesson] };
+        if (statement.includes('SELECT id FROM attendance_registers')) return { recordset: [] };
+        if (statement.includes('INSERT INTO attendance_registers')) return { recordset: [{ id: 90 }] };
         throw new Error('unexpected ' + statement);
     });
     const service = createAttendanceService({ beginTransaction, clock });
     assert.deepEqual(await service.openRegister(teacher, { timetableId: 30, date: TODAY }), { id: 90, created: true });
-    const insert = log[0].statements.find(s => s.statement.includes('INSERT dbo.attendance_registers'));
+    const insert = log[0].statements.find(s => s.statement.includes('INSERT INTO attendance_registers'));
     assert.deepEqual([insert.params.minutes, insert.params.term, insert.params.editor_type, insert.params.editor], [60, 'First', 'teacher', 7]);
 
     await assert.rejects(service.openRegister(otherTeacher, { timetableId: 30, date: TODAY }), { statusCode: 403 });
@@ -67,16 +67,16 @@ test('saving marks versions every change and demands a reason for corrections', 
         { studentId: 2, status: null, minutesLate: null, justified: false, justification: null, revision: null },
     ];
     const { log, beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('FROM dbo.attendance_registers r JOIN dbo.classes')) return { recordset: [registerRow()] };
-        if (statement.includes('FROM dbo.students p LEFT JOIN')) return { recordset: roster };
-        if (statement.includes('INSERT dbo.attendance_marks')) return { recordset: [] };
+        if (statement.includes('FROM attendance_registers r JOIN classes')) return { recordset: [registerRow()] };
+        if (statement.includes('FROM students p LEFT JOIN')) return { recordset: roster };
+        if (statement.includes('INSERT INTO attendance_marks')) return { recordset: [] };
         throw new Error('unexpected ' + statement);
     });
     const service = createAttendanceService({ beginTransaction, clock });
     const first = await service.saveMarks(teacher, 90, { marks: [{ studentId: 1, status: 'present' }, { studentId: 2, status: 'absent' }] });
     assert.equal(first.saved, 2);
     assert.deepEqual(first.newlyAbsent, [2]);
-    const inserts = log[0].statements.filter(s => s.statement.includes('INSERT dbo.attendance_marks'));
+    const inserts = log[0].statements.filter(s => s.statement.includes('INSERT INTO attendance_marks'));
     assert.deepEqual(inserts.map(i => [i.params.student, i.params.revision, i.params.reason]), [[1, 1, null], [2, 1, null]]);
 
     roster = [
@@ -92,7 +92,7 @@ test('saving marks versions every change and demands a reason for corrections', 
 
     const corrected = await service.saveMarks(teacher, 90, { marks: [{ studentId: 1, status: 'late', minutesLate: 10 }, { studentId: 2, status: 'late', minutesLate: 5 }], reason: 'Arrived after the register' });
     assert.equal(corrected.saved, 2);
-    const fix = log.at(-1).statements.filter(s => s.statement.includes('INSERT dbo.attendance_marks'));
+    const fix = log.at(-1).statements.filter(s => s.statement.includes('INSERT INTO attendance_marks'));
     assert.deepEqual(fix.map(i => [i.params.student, i.params.revision, i.params.late, i.params.reason]),
         [[1, 2, 10, 'Arrived after the register'], [2, 3, 5, 'Arrived after the register']]);
     assert.equal(fix[1].params.justified, 1, 'a justified absence stays justified when it becomes lateness');
@@ -101,16 +101,16 @@ test('saving marks versions every change and demands a reason for corrections', 
 test('only supervisors justify, and only absences or lateness', async () => {
     let current = { revision: 1, status: 'absent', minutes_late: null, justified: false };
     const { log, beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('FROM dbo.attendance_registers r JOIN dbo.classes')) return { recordset: [registerRow()] };
+        if (statement.includes('FROM attendance_registers r JOIN classes')) return { recordset: [registerRow()] };
         if (statement.includes('SELECT cm.*')) return { recordset: [current] };
-        if (statement.includes('INSERT dbo.attendance_marks')) return { recordset: [] };
+        if (statement.includes('INSERT INTO attendance_marks')) return { recordset: [] };
         throw new Error('unexpected ' + statement);
     });
     const service = createAttendanceService({ beginTransaction, clock });
     await assert.rejects(service.justify(teacher, { registerId: 90, studentId: 2, justification: 'note' }), { statusCode: 403 });
     await assert.rejects(service.justify(disciplineMaster, { registerId: 90, studentId: 2, justification: '  ' }), { statusCode: 422 });
     await service.justify(disciplineMaster, { registerId: 90, studentId: 2, justification: 'Medical certificate 14/11' });
-    const insert = log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.attendance_marks'));
+    const insert = log.at(-1).statements.find(s => s.statement.includes('INSERT INTO attendance_marks'));
     assert.deepEqual([insert.params.revision, insert.params.status, insert.params.justification, insert.params.editor_type], [2, 'absent', 'Medical certificate 14/11', 'auxiliary']);
     current = { revision: 1, status: 'present', minutes_late: null, justified: false };
     await assert.rejects(service.justify(disciplineMaster, { registerId: 90, studentId: 2, justification: 'x' }), { statusCode: 409 });
@@ -151,7 +151,7 @@ test('a discipline master with chosen classes reviews, corrects and justifies on
     const other = registerRow({ id: 91, classId: 3 });                         // a class-3 register
     const reads = [];
     const { beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('FROM dbo.attendance_registers r JOIN dbo.classes')) return { recordset: [other] };
+        if (statement.includes('FROM attendance_registers r JOIN classes')) return { recordset: [other] };
         throw new Error('unexpected ' + statement.slice(0, 60));
     });
     const service = createAttendanceService({ beginTransaction, clock });
@@ -171,8 +171,9 @@ test('the absences list for a scoped discipline master is limited to their class
     const source = fs.readFileSync(path.join(__dirname, '../model/attendance/attendanceService.js'), 'utf8');
     const absences = source.slice(source.indexOf('async function absences('), source.indexOf('const TOTALS'));
     assert.match(absences, /r\.class_id IN \(\$\{scope\.map\(Number\)/);
-    assert.match(absences, /te\.name teacherName/);
-    assert.match(absences, /LEFT JOIN dbo\.teachers te ON te\.id=r\.teacher_id/);
+    // Converted SQL (both engines): the alias is quoted and the dbo. schema is left out.
+    assert.match(absences, /te\.name AS "teacherName"/);
+    assert.match(absences, /LEFT JOIN teachers te ON te\.id=r\.teacher_id/);
     const options = source.slice(source.indexOf('async function options('));
     assert.match(options, /\.filter\(c => scope === null \|\| scope\.includes\(c\.id\)\)/);
 });

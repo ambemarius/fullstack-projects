@@ -19,7 +19,7 @@ function createAttendanceRouter({ service = createAttendanceService(), notifier 
             await poolConnect;
             const request = pool.request();
             result.newlyAbsent.forEach((sid, i) => request.input('s' + i, sql.Int, sid));
-            const rows = (await request.query(`SELECT ps.parent_id parentId,p.firstName+' '+p.lastName student
+            const rows = (await request.query(`SELECT ps.parent_id AS "parentId",CONCAT(p."firstName", ' ', p."lastName") AS student
                 FROM parent_students ps JOIN students p ON p.id=ps.student_id
                 WHERE ps.student_id IN (${result.newlyAbsent.map((_, i) => '@s' + i).join(',')})`)).recordset;
             const r = result.register;

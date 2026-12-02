@@ -1,7 +1,12 @@
 // Student attendance: one register per timetabled lesson, versioned marks.
 // Teachers mark their own lessons (today and the previous 7 days); administrators and the
 // discipline master open and correct any register and justify absences.
+//
+// SQL runs on SQL Server and PostgreSQL: no dbo. prefix, camelCase aliases quoted, CONCAT instead of +, flags as
+// sql.Bit inputs (@yes / @no), dates selected as dates and formatted here, OFFSET … FETCH instead of TOP, optional
+// filters (term, pending only) added only when chosen.
 const { sql, pool, poolConnect } = require('../../config/database');
+const { insertReturning } = require('../../config/sqlDialect');
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 const TERMS = ['First', 'Second', 'Third'];
@@ -30,16 +35,25 @@ function minutesBetween(start, end) {
     const m = (eh * 60 + em) - (sh * 60 + sm);
     return Number.isFinite(m) && m > 0 ? m : 60;
 }
+// A DATE column as YYYY-MM-DD (both drivers return a Date at UTC midnight). Lesson dates are compared as text.
+const isoDay = v => (v instanceof Date ? v.toISOString().slice(0, 10) : v == null ? v : String(v).slice(0, 10));
+const withLessonDate = row => (row && row.lessonDate !== undefined ? { ...row, lessonDate: isoDay(row.lessonDate) } : row);
+const YES = [sql.Bit, true];
+const NO = [sql.Bit, false];
+
+// "Anglophone — Form1 (Bilingual)": the stream in brackets whenever there is one.
+const classLabel = c => `CONCAT(${c}section, ' — ', ${c}name, CASE WHEN ${c}stream IS NULL THEN '' ELSE CONCAT(' (', ${c}stream, ')') END)`;
+const pupilName = p => `CONCAT(${p}."firstName", ' ', ${p}."lastName")`;
 
 // Latest revision of each student's mark.
-const CURRENT_MARKS = `SELECT m.* FROM dbo.attendance_marks m
- WHERE m.school_id=@school AND m.revision=(SELECT MAX(x.revision) FROM dbo.attendance_marks x
+const CURRENT_MARKS = `SELECT m.* FROM attendance_marks m
+ WHERE m.school_id=@school AND m.revision=(SELECT MAX(x.revision) FROM attendance_marks x
    WHERE x.school_id=m.school_id AND x.register_id=m.register_id AND x.student_id=m.student_id)`;
 const editorName = `COALESCE(e_ad.name, e_te.name, e_ax.name, 'Former staff member')`;
 const editorJoins = t => `
- LEFT JOIN dbo.Admins e_ad ON ${t}.editor_type='admin' AND e_ad.id=${t}.editor_id
- LEFT JOIN dbo.teachers e_te ON ${t}.editor_type='teacher' AND e_te.id=${t}.editor_id
- LEFT JOIN dbo.auxiliary_staff e_ax ON ${t}.editor_type='auxiliary' AND e_ax.id=${t}.editor_id`;
+ LEFT JOIN Admins e_ad ON ${t}.editor_type='admin' AND e_ad.id=${t}.editor_id
+ LEFT JOIN teachers e_te ON ${t}.editor_type='teacher' AND e_te.id=${t}.editor_id
+ LEFT JOIN auxiliary_staff e_ax ON ${t}.editor_type='auxiliary' AND e_ax.id=${t}.editor_id`;
 
 async function defaultTransaction() {
     await poolConnect;
@@ -96,16 +110,16 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         }
     }
 
-    const LESSONS_SQL = `SELECT t.id timetableId,t.class_id classId,c.section+' — '+c.name+COALESCE(' ('+c.stream+')','') className,
-       t.subject_id subjectId,s.name subjectName,t.teacher_id teacherId,te.name teacherName,t.start_time startTime,t.end_time endTime,t.room,
-       t.academic_term term,t.academic_year_id yearId,r.id registerId,
-       (SELECT COUNT(*) FROM (${CURRENT_MARKS}) cm WHERE cm.register_id=r.id) marked,
-       (SELECT COUNT(*) FROM (${CURRENT_MARKS}) cm WHERE cm.register_id=r.id AND cm.status='absent') absent,
-       (SELECT COUNT(*) FROM dbo.students p WHERE p.school_id=@school AND p.currentClassLevel=t.class_id AND p.isWithdrawn=0) students
-     FROM dbo.timetables t JOIN dbo.classes c ON c.id=t.class_id JOIN dbo.subjects s ON s.id=t.subject_id
-     JOIN dbo.teachers te ON te.id=t.teacher_id
-     JOIN dbo.academic_years y ON y.id=t.academic_year_id AND y.school_id=@school AND y.isCurrent=1
-     LEFT JOIN dbo.attendance_registers r ON r.school_id=@school AND r.class_id=t.class_id AND r.lesson_date=@date AND r.start_time=t.start_time
+    const LESSONS_SQL = `SELECT t.id AS "timetableId",t.class_id AS "classId",${classLabel('c.')} AS "className",
+       t.subject_id AS "subjectId",s.name AS "subjectName",t.teacher_id AS "teacherId",te.name AS "teacherName",t.start_time AS "startTime",t.end_time AS "endTime",t.room,
+       t.academic_term AS term,t.academic_year_id AS "yearId",r.id AS "registerId",
+       (SELECT COUNT(*) FROM (${CURRENT_MARKS}) cm WHERE cm.register_id=r.id) AS marked,
+       (SELECT COUNT(*) FROM (${CURRENT_MARKS}) cm WHERE cm.register_id=r.id AND cm.status='absent') AS absent,
+       (SELECT COUNT(*) FROM students p WHERE p.school_id=@school AND p."currentClassLevel"=t.class_id AND p."isWithdrawn"=@no) AS students
+     FROM timetables t JOIN classes c ON c.id=t.class_id JOIN subjects s ON s.id=t.subject_id
+     JOIN teachers te ON te.id=t.teacher_id
+     JOIN academic_years y ON y.id=t.academic_year_id AND y.school_id=@school AND y."isCurrent"=@yes
+     LEFT JOIN attendance_registers r ON r.school_id=@school AND r.class_id=t.class_id AND r.lesson_date=@date AND r.start_time=t.start_time
      WHERE t.school_id=@school AND t.academic_term=@term AND t.day_of_week=@day`;
 
     async function myLessons(actor, q) {
@@ -113,7 +127,7 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         if (actor.type !== 'teacher') throw fail(403, 'Only teachers have their own lessons.');
         const d = date(q.date || clock()), tm = term(q.term || 'First');
         const rows = (await read(actor, LESSONS_SQL + ' AND t.teacher_id=@teacher ORDER BY t.start_time',
-            { date: [sql.Date, d], term: [sql.NVarChar(10), tm], day: [sql.NVarChar(10), weekday(d)], teacher: [sql.Int, actor.id] })).recordset;
+            { date: [sql.Date, d], term: [sql.NVarChar(10), tm], day: [sql.NVarChar(10), weekday(d)], teacher: [sql.Int, actor.id], yes: YES, no: NO })).recordset;
         return { date: d, day: weekday(d), term: tm, lessons: rows, canMark: d <= clock() && d >= addDays(clock(), -TEACHER_WINDOW_DAYS) };
     }
 
@@ -123,7 +137,7 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         const d = date(q.date || clock()), tm = term(q.term || 'First'), classId = id(q.classId, 'class');
         if (!oversees(actor, classId)) throw fail(403, notYourClass);
         const rows = (await read(actor, LESSONS_SQL + ' AND t.class_id=@class ORDER BY t.start_time',
-            { date: [sql.Date, d], term: [sql.NVarChar(10), tm], day: [sql.NVarChar(10), weekday(d)], class: [sql.Int, classId] })).recordset;
+            { date: [sql.Date, d], term: [sql.NVarChar(10), tm], day: [sql.NVarChar(10), weekday(d)], class: [sql.Int, classId], yes: YES, no: NO })).recordset;
         return { date: d, day: weekday(d), term: tm, lessons: rows, canMark: d <= clock() };
     }
 
@@ -132,16 +146,17 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         const timetableId = id(body.timetableId, 'lesson'), d = date(body.date);
         return write(actor, async query => {
             const t = (await query(`SELECT t.id,t.class_id,t.subject_id,t.teacher_id,t.day_of_week,t.time_slot_id,t.start_time,t.end_time,t.academic_term,t.academic_year_id
-                FROM dbo.timetables t JOIN dbo.academic_years y ON y.id=t.academic_year_id AND y.school_id=@school
+                FROM timetables t JOIN academic_years y ON y.id=t.academic_year_id AND y.school_id=@school
                 WHERE t.school_id=@school AND t.id=@tt`, { tt: [sql.Int, timetableId] })).recordset[0];
             if (!t) throw fail(404, 'Lesson not found in this school’s timetable.');
             if (t.day_of_week !== weekday(d)) throw fail(422, `This lesson is on ${t.day_of_week}; ${d} is a ${weekday(d)}.`);
             checkDate(actor, d, { owner: actor.type === 'teacher' && actor.id === t.teacher_id, classId: t.class_id });
-            const existing = (await query('SELECT id FROM dbo.attendance_registers WHERE school_id=@school AND class_id=@class AND lesson_date=@date AND start_time=@start',
+            const existing = (await query('SELECT id FROM attendance_registers WHERE school_id=@school AND class_id=@class AND lesson_date=@date AND start_time=@start',
                 { class: [sql.Int, t.class_id], date: [sql.Date, d], start: [sql.NVarChar(5), t.start_time] })).recordset[0];
             if (existing) return { id: existing.id, created: false };
-            const created = (await query(`INSERT dbo.attendance_registers(school_id,year_id,term,class_id,lesson_date,timetable_id,time_slot_id,subject_id,teacher_id,start_time,end_time,minutes,opened_by_type,opened_by_id)
-                OUTPUT inserted.id VALUES(@school,@year,@term,@class,@date,@tt,@slot,@subject,@teacher,@start,@end,@minutes,@editor_type,@editor)`, {
+            const created = (await query(insertReturning(
+                'INSERT INTO attendance_registers(school_id,year_id,term,class_id,lesson_date,timetable_id,time_slot_id,subject_id,teacher_id,start_time,end_time,minutes,opened_by_type,opened_by_id)',
+                'VALUES(@school,@year,@term,@class,@date,@tt,@slot,@subject,@teacher,@start,@end,@minutes,@editor_type,@editor)', ['id']), {
                 year: [sql.Int, t.academic_year_id], term: [sql.NVarChar(10), t.academic_term], class: [sql.Int, t.class_id], date: [sql.Date, d],
                 tt: [sql.Int, t.id], slot: [sql.Int, t.time_slot_id], subject: [sql.Int, t.subject_id], teacher: [sql.Int, t.teacher_id],
                 start: [sql.NVarChar(5), t.start_time], end: [sql.NVarChar(5), t.end_time], minutes: [sql.Int, minutesBetween(t.start_time, t.end_time)],
@@ -151,12 +166,12 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
     }
 
     async function loadRegister(actor, registerId, run = (s, p) => read(actor, s, p)) {
-        const r = (await run(`SELECT r.id,r.year_id yearId,r.term,r.class_id classId,CONVERT(char(10),r.lesson_date,23) lessonDate,r.teacher_id teacherId,
-              r.start_time startTime,r.end_time endTime,r.minutes,c.section+' — '+c.name+COALESCE(' ('+c.stream+')','') className,
-              s.name subjectName,te.name teacherName
-            FROM dbo.attendance_registers r JOIN dbo.classes c ON c.id=r.class_id
-            LEFT JOIN dbo.subjects s ON s.id=r.subject_id LEFT JOIN dbo.teachers te ON te.id=r.teacher_id
-            WHERE r.school_id=@school AND r.id=@register`, { register: [sql.Int, registerId] })).recordset[0];
+        const r = withLessonDate((await run(`SELECT r.id,r.year_id AS "yearId",r.term,r.class_id AS "classId",r.lesson_date AS "lessonDate",r.teacher_id AS "teacherId",
+              r.start_time AS "startTime",r.end_time AS "endTime",r.minutes,${classLabel('c.')} AS "className",
+              s.name AS "subjectName",te.name AS "teacherName"
+            FROM attendance_registers r JOIN classes c ON c.id=r.class_id
+            LEFT JOIN subjects s ON s.id=r.subject_id LEFT JOIN teachers te ON te.id=r.teacher_id
+            WHERE r.school_id=@school AND r.id=@register`, { register: [sql.Int, registerId] })).recordset[0]);
         if (!r) throw fail(404, 'Register not found.');
         return r;
     }
@@ -167,11 +182,11 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         const register = await loadRegister(actor, rid);
         const owner = actor.type === 'teacher' && actor.id === register.teacherId;
         if (!owner && !oversees(actor, register.classId)) throw fail(403, supervisor(actor) ? notYourClass : 'You can only open registers for your own lessons.');
-        const students = (await read(actor, `SELECT p.id studentId,p.firstName+' '+p.lastName name,p.matricule,
-              cm.status,cm.minutes_late minutesLate,cm.justified,cm.justification,cm.revision,cm.recorded_at recordedAt
-            FROM dbo.students p LEFT JOIN (${CURRENT_MARKS}) cm ON cm.register_id=@register AND cm.student_id=p.id
-            WHERE p.school_id=@school AND ((p.currentClassLevel=@class AND p.isWithdrawn=0) OR cm.id IS NOT NULL)
-            ORDER BY p.lastName,p.firstName,p.id`, { register: [sql.Int, rid], class: [sql.Int, register.classId] })).recordset;
+        const students = (await read(actor, `SELECT p.id AS "studentId",${pupilName('p')} AS name,p.matricule,
+              cm.status,cm.minutes_late AS "minutesLate",cm.justified,cm.justification,cm.revision,cm.recorded_at AS "recordedAt"
+            FROM students p LEFT JOIN (${CURRENT_MARKS}) cm ON cm.register_id=@register AND cm.student_id=p.id
+            WHERE p.school_id=@school AND ((p."currentClassLevel"=@class AND p."isWithdrawn"=@no) OR cm.id IS NOT NULL)
+            ORDER BY p."lastName",p."firstName",p.id`, { register: [sql.Int, rid], class: [sql.Int, register.classId], no: NO })).recordset;
         let canEdit = true;
         try { checkDate(actor, register.lessonDate, { owner, classId: register.classId }); } catch { canEdit = false; }
         return { register, students, canEdit, canJustify: oversees(actor, register.classId) };
@@ -198,10 +213,10 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         return write(actor, async query => {
             const register = await loadRegister(actor, rid, query);
             checkDate(actor, register.lessonDate, { owner: actor.type === 'teacher' && actor.id === register.teacherId, classId: register.classId });
-            const params = { register: [sql.Int, rid], class: [sql.Int, register.classId] };
-            const roster = (await query(`SELECT p.id studentId,cm.status,cm.minutes_late minutesLate,cm.justified,cm.justification,cm.revision
-                FROM dbo.students p LEFT JOIN (${CURRENT_MARKS}) cm ON cm.register_id=@register AND cm.student_id=p.id
-                WHERE p.school_id=@school AND ((p.currentClassLevel=@class AND p.isWithdrawn=0) OR cm.id IS NOT NULL)`, params)).recordset;
+            const params = { register: [sql.Int, rid], class: [sql.Int, register.classId], no: NO };
+            const roster = (await query(`SELECT p.id AS "studentId",cm.status,cm.minutes_late AS "minutesLate",cm.justified,cm.justification,cm.revision
+                FROM students p LEFT JOIN (${CURRENT_MARKS}) cm ON cm.register_id=@register AND cm.student_id=p.id
+                WHERE p.school_id=@school AND ((p."currentClassLevel"=@class AND p."isWithdrawn"=@no) OR cm.id IS NOT NULL)`, params)).recordset;
             const byId = new Map(roster.map(r => [r.studentId, r]));
             const changes = [];
             for (const [studentId, next] of wanted) {
@@ -214,7 +229,7 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
                     justified: keepJustification ? 1 : 0, justification: keepJustification ? cur.justification : null });
             }
             for (const c of changes) {
-                await query(`INSERT dbo.attendance_marks(school_id,register_id,student_id,revision,status,minutes_late,justified,justification,reason,editor_type,editor_id)
+                await query(`INSERT INTO attendance_marks(school_id,register_id,student_id,revision,status,minutes_late,justified,justification,reason,editor_type,editor_id)
                     VALUES(@school,@register,@student,@revision,@status,@late,@justified,@justification,@reason,@editor_type,@editor)`, {
                     register: [sql.Int, rid], student: [sql.Int, c.studentId], revision: [sql.Int, c.revision], status: [sql.VarChar(10), c.status],
                     late: [sql.Int, c.minutesLate], justified: [sql.Bit, c.justified], justification: [sql.NVarChar(300), c.justification],
@@ -234,8 +249,8 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         const rid = id(registerId, 'register'), sid = id(studentId, 'student');
         const register = await loadRegister(actor, rid);
         if (!(actor.type === 'teacher' && actor.id === register.teacherId) && !oversees(actor, register.classId)) throw fail(403, 'You can only view history for your own lessons.');
-        return (await read(actor, `SELECT m.revision,m.status,m.minutes_late minutesLate,m.justified,m.justification,m.reason,m.recorded_at recordedAt,${editorName} editor
-            FROM dbo.attendance_marks m ${editorJoins('m')}
+        return (await read(actor, `SELECT m.revision,m.status,m.minutes_late AS "minutesLate",m.justified,m.justification,m.reason,m.recorded_at AS "recordedAt",${editorName} AS editor
+            FROM attendance_marks m ${editorJoins('m')}
             WHERE m.school_id=@school AND m.register_id=@register AND m.student_id=@student ORDER BY m.revision`,
             { register: [sql.Int, rid], student: [sql.Int, sid] })).recordset;
     }
@@ -253,10 +268,11 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
             if (!cur) throw fail(404, 'No mark recorded for this student in this register.');
             if (cur.status === 'present') throw fail(409, 'Only absences and lateness can be justified.');
             if (cur.justified) throw fail(409, 'This absence is already justified.');
-            await query(`INSERT dbo.attendance_marks(school_id,register_id,student_id,revision,status,minutes_late,justified,justification,reason,editor_type,editor_id)
-                VALUES(@school,@register,@student,@revision,@status,@late,1,@justification,@reason,@editor_type,@editor)`, {
+            await query(`INSERT INTO attendance_marks(school_id,register_id,student_id,revision,status,minutes_late,justified,justification,reason,editor_type,editor_id)
+                VALUES(@school,@register,@student,@revision,@status,@late,@yes,@justification,@reason,@editor_type,@editor)`, {
                 register: [sql.Int, rid], student: [sql.Int, sid], revision: [sql.Int, cur.revision + 1], status: [sql.VarChar(10), cur.status],
                 late: [sql.Int, cur.minutes_late], justification: [sql.NVarChar(300), justification], reason: [sql.NVarChar(300), 'Justified: ' + justification],
+                yes: YES,
             });
             return { justified: true };
         });
@@ -271,26 +287,28 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         if (classId && !oversees(actor, classId)) throw fail(403, notYourClass);
         const scope = scopeOf(actor);
         const scopeSql = !classId && scope ? ` AND r.class_id IN (${scope.map(Number).filter(Number.isSafeInteger).join(',') || 'NULL'})` : '';
-        const rows = (await read(actor, `SELECT TOP(2001) r.id registerId,r.class_id classId,te.name teacherName,CONVERT(char(10),r.lesson_date,23) lessonDate,r.start_time startTime,r.end_time endTime,r.minutes,
-              c.section+' — '+c.name+COALESCE(' ('+c.stream+')','') className,s.name subjectName,
-              p.id studentId,p.firstName+' '+p.lastName student,p.matricule,cm.status,cm.minutes_late minutesLate,cm.justified,cm.justification
-            FROM dbo.attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id
-            JOIN dbo.students p ON p.id=cm.student_id JOIN dbo.classes c ON c.id=r.class_id LEFT JOIN dbo.subjects s ON s.id=r.subject_id
-            LEFT JOIN dbo.teachers te ON te.id=r.teacher_id
+        const pending = q.pending === '1' || q.pending === true;
+        const rows = (await read(actor, `SELECT r.id AS "registerId",r.class_id AS "classId",te.name AS "teacherName",r.lesson_date AS "lessonDate",r.start_time AS "startTime",r.end_time AS "endTime",r.minutes,
+              ${classLabel('c.')} AS "className",s.name AS "subjectName",
+              p.id AS "studentId",${pupilName('p')} AS student,p.matricule,cm.status,cm.minutes_late AS "minutesLate",cm.justified,cm.justification
+            FROM attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id
+            JOIN students p ON p.id=cm.student_id JOIN classes c ON c.id=r.class_id LEFT JOIN subjects s ON s.id=r.subject_id
+            LEFT JOIN teachers te ON te.id=r.teacher_id
             WHERE r.school_id=@school AND r.lesson_date BETWEEN @from AND @to AND cm.status<>'present'
-              AND (@class IS NULL OR r.class_id=@class) AND (@pending=0 OR cm.justified=0)${scopeSql}
-            ORDER BY r.lesson_date DESC,r.start_time,p.lastName,p.firstName`,
-            { from: [sql.Date, from], to: [sql.Date, to], class: [sql.Int, classId], pending: [sql.Bit, q.pending === '1' || q.pending === true ? 1 : 0] })).recordset;
+              AND (@class IS NULL OR r.class_id=@class)${pending ? ' AND cm.justified=@no' : ''}${scopeSql}
+            ORDER BY r.lesson_date DESC,r.start_time,p."lastName",p."firstName"
+            OFFSET 0 ROWS FETCH NEXT 2001 ROWS ONLY`,
+            { from: [sql.Date, from], to: [sql.Date, to], class: [sql.Int, classId], no: NO })).recordset.map(withLessonDate);
         if (rows.length > 2000) throw fail(422, 'More than 2,000 entries. Narrow the dates or choose a class.');
         return { from, to, classId, rows };
     }
 
-    const TOTALS = `COUNT(*) periods,
-        SUM(CASE WHEN cm.status='absent' THEN 1 ELSE 0 END) absences,
-        SUM(CASE WHEN cm.status='absent' THEN r.minutes ELSE 0 END) absentMinutes,
-        SUM(CASE WHEN cm.status='absent' AND cm.justified=1 THEN r.minutes ELSE 0 END) justifiedMinutes,
-        SUM(CASE WHEN cm.status='late' THEN 1 ELSE 0 END) lates,
-        SUM(CASE WHEN cm.status='late' THEN cm.minutes_late ELSE 0 END) lateMinutes`;
+    const TOTALS = `COUNT(*) AS periods,
+        SUM(CASE WHEN cm.status='absent' THEN 1 ELSE 0 END) AS absences,
+        SUM(CASE WHEN cm.status='absent' THEN r.minutes ELSE 0 END) AS "absentMinutes",
+        SUM(CASE WHEN cm.status='absent' AND cm.justified=@yes THEN r.minutes ELSE 0 END) AS "justifiedMinutes",
+        SUM(CASE WHEN cm.status='late' THEN 1 ELSE 0 END) AS lates,
+        SUM(CASE WHEN cm.status='late' THEN cm.minutes_late ELSE 0 END) AS "lateMinutes"`;
     const hours = row => ({
         periods: row.periods || 0, absences: row.absences || 0, lates: row.lates || 0, lateMinutes: row.lateMinutes || 0,
         absentHours: Math.round((row.absentMinutes || 0) / 6) / 10,
@@ -300,10 +318,10 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
 
     // Per-student totals for a class and term (report cards, discipline master).
     async function classTotals(schoolActor, { classId, yearId, term: tm }) {
-        const rows = (await read(schoolActor, `SELECT cm.student_id studentId,${TOTALS}
-            FROM dbo.attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id
+        const rows = (await read(schoolActor, `SELECT cm.student_id AS "studentId",${TOTALS}
+            FROM attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id
             WHERE r.school_id=@school AND r.class_id=@class AND r.year_id=@year AND r.term=@term
-            GROUP BY cm.student_id`, { class: [sql.Int, classId], year: [sql.Int, yearId], term: [sql.NVarChar(10), tm] })).recordset;
+            GROUP BY cm.student_id`, { class: [sql.Int, classId], year: [sql.Int, yearId], term: [sql.NVarChar(10), tm], yes: YES })).recordset;
         return new Map(rows.map(r => [r.studentId, hours(r)]));
     }
 
@@ -313,8 +331,8 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         const classId = id(q.classId, 'class'), yearId = id(q.yearId, 'academic year'), tm = term(q.term);
         if (!oversees(actor, classId)) throw fail(403, notYourClass);
         const totals = await classTotals(actor, { classId, yearId, term: tm });
-        const students = (await read(actor, `SELECT id studentId,firstName+' '+lastName name,matricule FROM dbo.students
-            WHERE school_id=@school AND currentClassLevel=@class AND isWithdrawn=0 ORDER BY lastName,firstName`, { class: [sql.Int, classId] })).recordset;
+        const students = (await read(actor, `SELECT id AS "studentId",CONCAT("firstName", ' ', "lastName") AS name,matricule FROM students
+            WHERE school_id=@school AND "currentClassLevel"=@class AND "isWithdrawn"=@no ORDER BY "lastName","firstName"`, { class: [sql.Int, classId], no: NO })).recordset;
         return { classId, yearId, term: tm, students: students.map(p => ({ ...p, ...hours({}), ...(totals.get(p.studentId) || {}) })) };
     }
 
@@ -322,14 +340,16 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
     async function studentSummary(schoolActor, { studentId, yearId, term: tm }) {
         const sid = id(studentId, 'student');
         const year = yearId ? id(yearId, 'academic year')
-            : (await read(schoolActor, 'SELECT id FROM dbo.academic_years WHERE school_id=@school AND isCurrent=1')).recordset[0]?.id ?? null;
-        const filters = { student: [sql.Int, sid], year: [sql.Int, year], term: [sql.NVarChar(10), tm ? term(tm) : null] };
-        const where = `r.school_id=@school AND cm.student_id=@student AND (@year IS NULL OR r.year_id=@year) AND (@term IS NULL OR r.term=@term)`;
-        const total = (await read(schoolActor, `SELECT ${TOTALS} FROM dbo.attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id WHERE ${where}`, filters)).recordset[0] || {};
-        const recent = (await read(schoolActor, `SELECT TOP(20) CONVERT(char(10),r.lesson_date,23) lessonDate,r.start_time startTime,r.end_time endTime,r.term,
-              s.name subjectName,cm.status,cm.minutes_late minutesLate,cm.justified,cm.justification
-            FROM dbo.attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id LEFT JOIN dbo.subjects s ON s.id=r.subject_id
-            WHERE ${where} AND cm.status<>'present' ORDER BY r.lesson_date DESC,r.start_time DESC`, filters)).recordset;
+            : (await read(schoolActor, 'SELECT id FROM academic_years WHERE school_id=@school AND "isCurrent"=@yes', { yes: YES })).recordset[0]?.id ?? null;
+        const termValue = tm ? term(tm) : null;
+        const filters = { student: [sql.Int, sid], year: [sql.Int, year], term: [sql.NVarChar(10), termValue], yes: YES };
+        const where = `r.school_id=@school AND cm.student_id=@student AND (@year IS NULL OR r.year_id=@year)${termValue ? ' AND r.term=@term' : ''}`;
+        const total = (await read(schoolActor, `SELECT ${TOTALS} FROM attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id WHERE ${where}`, filters)).recordset[0] || {};
+        const recent = (await read(schoolActor, `SELECT r.lesson_date AS "lessonDate",r.start_time AS "startTime",r.end_time AS "endTime",r.term,
+              s.name AS "subjectName",cm.status,cm.minutes_late AS "minutesLate",cm.justified,cm.justification
+            FROM attendance_registers r JOIN (${CURRENT_MARKS}) cm ON cm.register_id=r.id LEFT JOIN subjects s ON s.id=r.subject_id
+            WHERE ${where} AND cm.status<>'present' ORDER BY r.lesson_date DESC,r.start_time DESC
+            OFFSET 0 ROWS FETCH NEXT 20 ROWS ONLY`, filters)).recordset.map(withLessonDate);
         return { studentId: sid, yearId: year, term: tm || null, ...hours(total), recent };
     }
 
@@ -338,9 +358,9 @@ function createAttendanceService({ beginTransaction = defaultTransaction, clock 
         who(actor);
         if (!supervisor(actor)) throw fail(403, 'Only administrators and the discipline master can view class attendance.');
         const scope = scopeOf(actor);
-        const classes = (await read(actor, `SELECT id,section+' — '+name+COALESCE(' ('+stream+')','') label FROM dbo.classes WHERE school_id=@school ORDER BY section,rank,name`)).recordset
+        const classes = (await read(actor, `SELECT id,${classLabel('')} AS label FROM classes WHERE school_id=@school ORDER BY section,rank,name`)).recordset
             .filter(c => scope === null || scope.includes(c.id));
-        const years = (await read(actor, 'SELECT id,name label,isCurrent FROM dbo.academic_years WHERE school_id=@school ORDER BY fromYear DESC')).recordset;
+        const years = (await read(actor, 'SELECT id,name AS label,"isCurrent" FROM academic_years WHERE school_id=@school ORDER BY "fromYear" DESC')).recordset;
         return { classes, years, today: clock(), wholeSchool: scope === null };
     }
 
