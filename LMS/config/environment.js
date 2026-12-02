@@ -13,7 +13,27 @@ function loadEnvironment() {
     loaded = true;
 }
 
+// 'postgres' when DB_ENGINE=postgres (migration in progress, see migrations/postgres/README.md), else 'mssql'.
+function databaseEngine(env = process.env) {
+    return String(env.DB_ENGINE || '').toLowerCase() === 'postgres' ? 'postgres' : 'mssql';
+}
+
+function postgresConfiguration(env) {
+    if (isTestEnvironment(env)) {
+        const url = env.LMS_TEST_PG_URL;
+        let database = '';
+        try { database = decodeURIComponent(new URL(url).pathname.slice(1)); } catch { /* reported below */ }
+        if (env.LMS_TEST_DB_ACK !== 'synthetic-only' || !/^lms_test_[a-z0-9_]+$/.test(database)) {
+            throw new Error('Test database access requires an explicitly allowlisted synthetic-only target');
+        }
+        return url;
+    }
+    if (!env.DATABASE_URL) throw new Error('Database configuration is missing');
+    return env.DATABASE_URL;
+}
+
 function databaseConfiguration(env = process.env) {
+    if (databaseEngine(env) === 'postgres') return postgresConfiguration(env);
     if (isTestEnvironment(env)) {
         const server = env.LMS_TEST_DB_SERVER;
         const database = env.LMS_TEST_DB_NAME;
@@ -57,4 +77,4 @@ function getFeatureFlag(key, defaultValue = false) {
     return key in policyCache ? policyCache[key] : defaultValue;
 }
 
-module.exports = { isTestEnvironment, loadEnvironment, databaseConfiguration, runtimeConfiguration, getFeatureFlag };
+module.exports = { isTestEnvironment, loadEnvironment, databaseEngine, databaseConfiguration, runtimeConfiguration, getFeatureFlag };

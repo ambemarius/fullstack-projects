@@ -1,6 +1,12 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
-const sql = require('mssql');
-const { databaseConfiguration, isTestEnvironment, loadEnvironment } = require('./environment');
+const { databaseConfiguration, databaseEngine, isTestEnvironment, loadEnvironment } = require('./environment');
+
+// The driver is chosen once, when this module loads: SQL Server (mssql) by default, or PostgreSQL through
+// config/postgresCompat.js (the same API) when DB_ENGINE=postgres. Loading the settings file here reads
+// DB_ENGINE only; nothing connects until the first query.
+loadEnvironment();
+const engine = databaseEngine();
+const sql = engine === 'postgres' ? require('./postgresCompat') : require('mssql');
 
 function createDatabase({ driver = sql, configuration = () => databaseConfiguration(), onError = () => {} } = {}) {
     let instance;
@@ -35,6 +41,7 @@ function createDatabase({ driver = sql, configuration = () => databaseConfigurat
 // (SESSION_CONTEXT 'school_id', or NULL when none is set). New rows are stamped from it (migration 021) and
 // row-level security can filter on it. Setting it on every query, NULL included, means a pooled connection
 // never carries one request's school into the next request.
+// On PostgreSQL, config/postgresCompat.js does the same with the setting app.school_id.
 const { optionalSchoolId } = require('../utils/tenant');
 // Batches whose first statement must be CREATE/ALTER of a view, procedure, function, trigger or schema.
 const OWN_BATCH = /^(?:\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)*(?:CREATE|ALTER)\s+(?:OR\s+ALTER\s+)?(?:PROCEDURE|PROC|VIEW|FUNCTION|TRIGGER|SCHEMA)\b/i;
@@ -45,7 +52,7 @@ function schoolContextPrefix() {
 function withSchoolContext(command) {
     return typeof command === 'string' && !OWN_BATCH.test(command) ? schoolContextPrefix() + command : command;
 }
-if (!sql.Request.prototype.kodoSchoolContext) {
+if (engine === 'mssql' && !sql.Request.prototype.kodoSchoolContext) {
     const originalQuery = sql.Request.prototype.query;
     sql.Request.prototype.query = function query(command, ...rest) {
         return originalQuery.call(this, withSchoolContext(command), ...rest);
@@ -56,7 +63,7 @@ if (!sql.Request.prototype.kodoSchoolContext) {
 const context = new AsyncLocalStorage();
 const defaultDatabase = createDatabase({
     configuration() { loadEnvironment(); return databaseConfiguration(); },
-    onError: () => console.error('SQL Server pool error'),
+    onError: () => console.error(engine === 'postgres' ? 'PostgreSQL pool error' : 'SQL Server pool error'),
 });
 const current = () => context.getStore() || defaultDatabase;
 // Preserve existing models' pool/poolConnect contract without import-time connections.
@@ -75,6 +82,6 @@ function withDatabase(database, operation) {
 }
 
 module.exports = {
-    sql, pool, poolConnect, createDatabase, withDatabase, withSchoolContext,
+    sql, engine, pool, poolConnect, createDatabase, withDatabase, withSchoolContext,
     connect: () => current().connect(), close: () => current().close(),
 };
