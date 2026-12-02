@@ -15,10 +15,16 @@ const DEFAULT_DIRECTORY = path.join(__dirname, '../migrations/postgres');
 // Any fixed 64-bit number works; it only has to be the same for every runner of this schema.
 const MIGRATION_LOCK_KEY = '7243155520470118401';
 
+// The checksum ignores line endings: git checks files out with CRLF on Windows and LF on Linux,
+// and the same migration must be recognised on both.
+function checksum(text) {
+    return crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
+}
+
 function migrationFiles(directory = DEFAULT_DIRECTORY) {
     return fs.readdirSync(directory).filter(name => /^\d{3}_[a-z0-9_]+\.sql$/.test(name)).sort().map(name => {
         const text = fs.readFileSync(path.join(directory, name), 'utf8');
-        return { name, text, checksum: crypto.createHash('sha256').update(text).digest('hex') };
+        return { name, text, checksum: checksum(text) };
     });
 }
 
@@ -120,4 +126,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { migrate, migrationFiles, assertSyntheticDatabase };
+module.exports = { migrate, migrationFiles, checksum, assertSyntheticDatabase };

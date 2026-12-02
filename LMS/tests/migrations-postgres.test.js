@@ -1,6 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { migrate, migrationFiles } = require('../scripts/migratePostgres');
+const { migrate, migrationFiles, checksum } = require('../scripts/migratePostgres');
+
+test('a migration has the same checksum with Windows (CRLF) and Linux (LF) line endings', () => {
+    const lf = 'CREATE TABLE a (id INT);\nCREATE TABLE b (id INT);\n';
+    assert.equal(checksum(lf.replace(/\n/g, '\r\n')), checksum(lf));
+    assert.notEqual(checksum(lf), checksum(lf.replace('a (', 'c (')), 'a real change still changes it');
+});
 
 // A fake pg client: records every statement and answers the runner's catalogue questions.
 function fixture({ tables = [], history = [], role = { rolsuper: false, rolbypassrls: false }, failMigration = false } = {}) {

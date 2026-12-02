@@ -80,6 +80,27 @@ offers the same API as `mssql` (`sql.Int`, `pool.request().input(...).query(...)
 - **Results** come back as mssql gave them: `NUMERIC`, `BIGINT` and `count(*)` as numbers, `DATE` as a
   `Date` at UTC midnight, `BOOLEAN` as `true`/`false`.
 
+### Converting a module: SQL that runs on both engines
+
+Until SQL Server is retired, converted SQL must keep working on SQL Server too (it is still the default).
+Most T-SQL has a form both accept (first converted module: `model/notifications/notificationFeed.js`):
+
+| Instead of (T-SQL only) | Write (both engines) |
+|---|---|
+| `TOP (n)` | `ORDER BY … OFFSET 0 ROWS FETCH NEXT n ROWS ONLY` |
+| `isCurrent = 1` / `= 0` | `"isCurrent" = @yes` with `.input('yes', sql.Bit, true)` |
+| `CONVERT(char(10), d, 23)` | select `d`, format in JS (`toISOString().slice(0, 10)`): both drivers return a `Date` at UTC midnight |
+| `CONVERT(float, x)` on a decimal | select `x`: both drivers return a number |
+| `DATEADD(day, -30, @today)` | compute the date in JS and pass it |
+| `a + ' ' + b` (strings) | `CONCAT(a, ' ', b)` |
+| `OUTER APPLY (SELECT SUM(…) … WHERE f.id = c.id)` | `LEFT JOIN (SELECT id, SUM(…) … GROUP BY id) x ON x.id = c.id` |
+| `name LIKE '%study%'` (SQL Server ignores case) | `LOWER(name) LIKE '%study%'` |
+| `INSERT … VALUES (…, 0, SYSUTCDATETIME())` | leave defaulted columns out |
+| `DELETE … OUTPUT DELETED.id` to test success | plain `DELETE`, check `rowsAffected` |
+| `INSERT … OUTPUT INSERTED.id` (needs the new id) | no common form: `engine === 'postgres' ? '… RETURNING id' : 'OUTPUT INSERTED.id …'` (`engine` from `config/database`) |
+
+Quoted camelCase columns (`"firstName"`) work on SQL Server too.
+
 ## Row-level security: the app must not connect as a superuser
 
 Superusers and roles with `BYPASSRLS` ignore every policy, so one school could read another's data.

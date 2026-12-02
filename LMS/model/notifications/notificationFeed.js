@@ -5,6 +5,8 @@
 //   administrators   registers not taken yet today across the school
 //   students         new marks and absences in the last 7 days
 //   parents          the same for each linked child, and fees still owed this year
+// The SQL runs unchanged on SQL Server and PostgreSQL: flags compare with a sql.Bit input (@yes / @no),
+// dates are formatted here rather than with CONVERT, and LIKE is made case-insensitive with LOWER().
 const { sql, pool, poolConnect } = require('../../config/database');
 
 const ZONE = 'Africa/Douala';
@@ -31,6 +33,10 @@ function schoolClock(now = new Date()) {
 }
 const minutes = hhmm => { const [h, m] = String(hhmm).slice(0, 5).split(':').map(Number); return h * 60 + m; };
 const hm = v => String(v || '').slice(0, 5);
+// A DATE column as YYYY-MM-DD: both drivers return a Date at UTC midnight.
+const isoDay = v => (v instanceof Date ? v.toISOString().slice(0, 10) : v == null ? null : String(v).slice(0, 10));
+const YES = [sql.Bit, true];
+const NO = [sql.Bit, false];
 const classLabel = r => `${r.class_name}${r.stream && r.stream !== 'Normal' ? ' ' + r.stream : ''}`;
 
 async function defaultQuery(statement, params = {}) {
@@ -55,10 +61,10 @@ function createNotificationFeed({ query = defaultQuery, clock = () => new Date()
         const lessons = (await query(`SELECT t.start_time, t.end_time, t.room, s.name AS subject, c.name AS class_name, c.stream,
                 (SELECT COUNT(*) FROM attendance_registers r WHERE r.school_id = @school AND r.class_id = t.class_id AND r.lesson_date = @today AND r.start_time = t.start_time) AS taken
             FROM timetables t JOIN subjects s ON s.id = t.subject_id JOIN classes c ON c.id = t.class_id
-            JOIN academic_years y ON y.id = t.academic_year_id AND y.isCurrent = 1
-            WHERE t.school_id = @school AND t.teacher_id = @teacher AND t.day_of_week = @day AND t.academic_term = @term AND s.name NOT LIKE '%study%'
+            JOIN academic_years y ON y.id = t.academic_year_id AND y."isCurrent" = @yes
+            WHERE t.school_id = @school AND t.teacher_id = @teacher AND t.day_of_week = @day AND t.academic_term = @term AND LOWER(s.name) NOT LIKE '%study%'
             ORDER BY t.start_time`,
-        { school: [sql.Int, actor.schoolId], teacher: [sql.Int, actor.id], day: [sql.NVarChar(10), c.day], term: [sql.NVarChar(10), c.term], today: [sql.Date, c.date] })).recordset;
+        { school: [sql.Int, actor.schoolId], teacher: [sql.Int, actor.id], day: [sql.NVarChar(10), c.day], term: [sql.NVarChar(10), c.term], today: [sql.Date, c.date], yes: YES })).recordset;
         const now = minutes(c.time);
         const current = lessons.find(l => minutes(l.start_time) <= now && minutes(l.end_time) > now);
         const next = lessons.find(l => minutes(l.start_time) > now);
@@ -72,11 +78,12 @@ function createNotificationFeed({ query = defaultQuery, clock = () => new Date()
             title: missing.length === 1 ? 'Register not taken yet' : `${missing.length} registers not taken yet`,
             detail: missing.map(l => `${hm(l.start_time)} ${l.subject}, ${classLabel(l)}`).join(' · '), link: '/teacher-dashboard#attendance', at: `${c.date}T${hm(missing[0].start_time)}` });
 
-        const lab = (await query(`SELECT r.id, r.status, CONVERT(char(10), r.return_by, 23) AS return_by, CONVERT(char(10), r.needed_on, 23) AS needed_on, i.name
+        const lab = (await query(`SELECT r.id, r.status, r.return_by, r.needed_on, i.name
             FROM lab_requests r JOIN lab_items i ON i.id = r.item_id
             WHERE r.school_id = @school AND r.requested_by_type = 'teacher' AND r.requested_by_id = @teacher
               AND (r.status = 'approved' OR (r.status = 'issued' AND r.return_by < @today))`,
-        { school: [sql.Int, actor.schoolId], teacher: [sql.Int, actor.id], today: [sql.Date, c.date] })).recordset;
+        { school: [sql.Int, actor.schoolId], teacher: [sql.Int, actor.id], today: [sql.Date, c.date] })).recordset
+            .map(r => ({ ...r, return_by: isoDay(r.return_by), needed_on: isoDay(r.needed_on) }));
         for (const r of lab) {
             items.push(r.status === 'approved'
                 ? { id: `lab:approved:${r.id}`, kind: 'lab', level: 'info', title: `Lab request approved: ${r.name}`, detail: r.needed_on ? `Needed on ${r.needed_on}` : 'Ready to collect', link: '/teacher-dashboard#lab', at: r.needed_on }
@@ -87,10 +94,10 @@ function createNotificationFeed({ query = defaultQuery, clock = () => new Date()
 
     async function adminItems(actor, c) {
         const row = (await query(`SELECT COUNT(*) AS missing FROM timetables t
-            JOIN academic_years y ON y.id = t.academic_year_id AND y.isCurrent = 1 JOIN subjects s ON s.id = t.subject_id
-            WHERE t.school_id = @school AND t.day_of_week = @day AND t.academic_term = @term AND t.start_time <= @now AND s.name NOT LIKE '%study%'
+            JOIN academic_years y ON y.id = t.academic_year_id AND y."isCurrent" = @yes JOIN subjects s ON s.id = t.subject_id
+            WHERE t.school_id = @school AND t.day_of_week = @day AND t.academic_term = @term AND t.start_time <= @now AND LOWER(s.name) NOT LIKE '%study%'
               AND NOT EXISTS (SELECT 1 FROM attendance_registers r WHERE r.school_id = @school AND r.class_id = t.class_id AND r.lesson_date = @today AND r.start_time = t.start_time)`,
-        { school: [sql.Int, actor.schoolId], day: [sql.NVarChar(10), c.day], term: [sql.NVarChar(10), c.term], now: [sql.VarChar(8), c.time + ':00'], today: [sql.Date, c.date] })).recordset[0];
+        { school: [sql.Int, actor.schoolId], day: [sql.NVarChar(10), c.day], term: [sql.NVarChar(10), c.term], now: [sql.VarChar(8), c.time + ':00'], today: [sql.Date, c.date], yes: YES })).recordset[0];
         return row && row.missing ? [{ id: `registers:school:${c.date}:${row.missing}`, kind: 'register', level: 'warn',
             title: `${row.missing} register${row.missing === 1 ? '' : 's'} not taken yet today`, detail: 'Lessons that have started without attendance.', link: '/attendance', at: `${c.date}T${c.time}` }] : [];
     }
@@ -101,15 +108,16 @@ function createNotificationFeed({ query = defaultQuery, clock = () => new Date()
         const ids = students.map(s => s.id);
         const params = { school: [sql.Int, actor.schoolId], since: [sql.Date, addDays(c.date, -7)], ...Object.fromEntries(ids.map((id, i) => ['s' + i, [sql.Int, id]])) };
         const list = ids.map((_, i) => '@s' + i).join(',');
-        const marks = (await query(`SELECT ss.student_id, s.name AS subject, ss.term, ss.sequence, CONVERT(float, ss.score) AS score, CONVERT(float, ss.max_score) AS max_score, ss.updated_at
+        const marks = (await query(`SELECT ss.student_id, s.name AS subject, ss.term, ss.sequence, ss.score, ss.max_score, ss.updated_at
             FROM subject_scores ss JOIN class_subjects cs ON cs.id = ss.class_subject_id JOIN subjects s ON s.id = cs.subject_id
             WHERE ss.school_id = @school AND ss.student_id IN (${list}) AND ss.updated_at >= @since AND ss.score IS NOT NULL
             ORDER BY ss.updated_at DESC`, params)).recordset;
-        const absences = (await query(`SELECT m.student_id, CONVERT(char(10), r.lesson_date, 23) AS lesson_date, r.start_time, s.name AS subject, m.status
+        const absences = (await query(`SELECT m.student_id, r.lesson_date, r.start_time, s.name AS subject, m.status
             FROM attendance_marks m JOIN attendance_registers r ON r.id = m.register_id LEFT JOIN subjects s ON s.id = r.subject_id
             WHERE m.school_id = @school AND m.student_id IN (${list}) AND r.lesson_date >= @since AND m.status IN ('absent', 'late')
               AND m.revision = (SELECT MAX(x.revision) FROM attendance_marks x WHERE x.school_id = m.school_id AND x.register_id = m.register_id AND x.student_id = m.student_id)
-            ORDER BY r.lesson_date DESC, r.start_time DESC`, params)).recordset;
+            ORDER BY r.lesson_date DESC, r.start_time DESC`, params)).recordset
+            .map(a => ({ ...a, lesson_date: isoDay(a.lesson_date) }));
         const name = id => (prefixNames ? (students.find(s => s.id === id)?.name || '') + ': ' : '');
         const seqNo = m => ({ First: 0, Second: 2, Third: 4 }[m.term] || 0) + m.sequence;
         const items = [];
@@ -135,22 +143,25 @@ function createNotificationFeed({ query = defaultQuery, clock = () => new Date()
     }
 
     async function parentItems(actor, c) {
-        const children = (await query(`SELECT st.id, COALESCE(st.firstName + ' ', '') + COALESCE(st.lastName, '') AS name
+        const children = (await query(`SELECT st.id, CONCAT(st."firstName", ' ', st."lastName") AS name
             FROM parent_students ps JOIN students st ON st.id = ps.student_id
-            WHERE ps.parent_id = @parent AND st.school_id = @school AND st.isWithdrawn = 0`,
-        { parent: [sql.Int, actor.id], school: [sql.Int, actor.schoolId] })).recordset.map(r => ({ id: r.id, name: r.name.trim() }));
+            WHERE ps.parent_id = @parent AND st.school_id = @school AND st."isWithdrawn" = @no`,
+        { parent: [sql.Int, actor.id], school: [sql.Int, actor.schoolId], no: NO })).recordset.map(r => ({ id: r.id, name: r.name.trim() }));
         const items = await pupilItems(actor, children, c, { prefixNames: children.length > 1 });
         if (children.length) {
-            const owing = (await query(`SELECT c.student_id, CONVERT(float, SUM(CONVERT(decimal(38,0), c.amount) - COALESCE(paid.total, 0))) AS owing
+            // Each charge minus its payments that were not reversed; cancelled charges are left out.
+            const owing = (await query(`SELECT c.student_id, SUM(CAST(c.amount AS DECIMAL(38,0)) - COALESCE(paid.total, 0)) AS owing
                 FROM finance_charges c
-                JOIN academic_years y ON y.id = c.year_id AND y.isCurrent = 1
+                JOIN academic_years y ON y.id = c.year_id AND y."isCurrent" = @yes
                 LEFT JOIN finance_cancellations x ON x.school_id = c.school_id AND x.charge_id = c.id
-                OUTER APPLY (SELECT SUM(CONVERT(decimal(38,0), f.amount)) AS total FROM finance_payments f
-                             WHERE f.school_id = c.school_id AND f.charge_id = c.id
-                               AND NOT EXISTS (SELECT 1 FROM finance_reversals r WHERE r.school_id = f.school_id AND r.payment_id = f.id)) paid
+                LEFT JOIN (SELECT f.charge_id, SUM(CAST(f.amount AS DECIMAL(38,0))) AS total FROM finance_payments f
+                           WHERE f.school_id = @school
+                             AND NOT EXISTS (SELECT 1 FROM finance_reversals r WHERE r.school_id = f.school_id AND r.payment_id = f.id)
+                           GROUP BY f.charge_id) paid ON paid.charge_id = c.id
                 WHERE c.school_id = @school AND x.charge_id IS NULL AND c.student_id IN (${children.map((_, i) => '@c' + i).join(',')})
                 GROUP BY c.student_id`,
-            { school: [sql.Int, actor.schoolId], ...Object.fromEntries(children.map((ch, i) => ['c' + i, [sql.Int, ch.id]])) })).recordset;
+            { school: [sql.Int, actor.schoolId], yes: YES, ...Object.fromEntries(children.map((ch, i) => ['c' + i, [sql.Int, ch.id]])) })).recordset
+                .map(o => ({ ...o, owing: Number(o.owing) }));
             for (const o of owing) {
                 if (!(o.owing > 0)) continue;
                 const child = children.find(ch => ch.id === o.student_id);
@@ -187,4 +198,4 @@ function addDays(iso, n) {
     return d.toISOString().slice(0, 10);
 }
 
-module.exports = { createNotificationFeed, schoolClock, AUDIENCES, DAYS };
+module.exports = { createNotificationFeed, schoolClock, addDays, isoDay, AUDIENCES, DAYS };

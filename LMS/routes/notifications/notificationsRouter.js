@@ -6,8 +6,8 @@
 const express = require('express');
 const isSchoolAccount = require('../../middlewares/isSchoolAccount');
 const isLogin = require('../../middlewares/isLogin');
-const { sql, pool, poolConnect } = require('../../config/database');
-const { createNotificationFeed, schoolClock } = require('../../model/notifications/notificationFeed');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { createNotificationFeed, schoolClock, addDays, isoDay } = require('../../model/notifications/notificationFeed');
 
 const router = express.Router();
 let defaultFeed;
@@ -33,9 +33,12 @@ router.get('/', isSchoolAccount, async (req, res, next) => {
 router.get('/announcements', isLogin, async (req, res, next) => {
     try {
         const today = schoolClock().date;
-        const rows = (await queryFor(req)(`SELECT TOP (100) id, title, body, audience, CONVERT(char(10), starts_on, 23) AS starts_on, CONVERT(char(10), ends_on, 23) AS ends_on, created_at
-            FROM school_announcements WHERE school_id = @school AND ends_on >= DATEADD(day, -30, @today) ORDER BY starts_on DESC, id DESC`,
-        { school: [sql.Int, req.schoolId], today: [sql.Date, today] })).recordset;
+        // Runs on SQL Server and PostgreSQL alike (OFFSET … FETCH instead of TOP, dates formatted here).
+        const rows = (await queryFor(req)(`SELECT id, title, body, audience, starts_on, ends_on, created_at
+            FROM school_announcements WHERE school_id = @school AND ends_on >= @since ORDER BY starts_on DESC, id DESC
+            OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY`,
+        { school: [sql.Int, req.schoolId], since: [sql.Date, addDays(today, -30)] })).recordset
+            .map(r => ({ ...r, starts_on: isoDay(r.starts_on), ends_on: isoDay(r.ends_on) }));
         res.json({ status: 'success', data: rows.map(r => ({ ...r, state: r.ends_on < today ? 'ended' : r.starts_on > today ? 'upcoming' : 'showing' })) });
     } catch (err) { next(err); }
 });
@@ -50,8 +53,10 @@ router.post('/announcements', isLogin, async (req, res, next) => {
         if (!AUDIENCE.includes(b.audience)) return fail(res, 422, 'Choose who sees it.', 'audience');
         if (!isoDate(b.startsOn)) return fail(res, 422, 'Choose the first day it shows.', 'startsOn');
         if (!isoDate(b.endsOn) || b.endsOn < b.startsOn) return fail(res, 422, 'Choose a last day on or after the first day.', 'endsOn');
+        // The new id: OUTPUT INSERTED on SQL Server, RETURNING on PostgreSQL.
+        const values = 'VALUES (@school, @title, @body, @audience, @starts, @ends, @actor)';
         const row = (await queryFor(req)(`INSERT INTO school_announcements (school_id, title, body, audience, starts_on, ends_on, created_by)
-            OUTPUT INSERTED.id VALUES (@school, @title, @body, @audience, @starts, @ends, @actor)`, {
+            ${engine === 'postgres' ? `${values} RETURNING id` : `OUTPUT INSERTED.id ${values}`}`, {
             school: [sql.Int, req.schoolId], title: [sql.NVarChar(150), title], body: [sql.NVarChar(600), body || null],
             audience: [sql.VarChar(12), b.audience], starts: [sql.Date, b.startsOn], ends: [sql.Date, b.endsOn], actor: [sql.Int, req.auth.legacyId],
         })).recordset[0];
@@ -63,9 +68,10 @@ router.delete('/announcements/:id', isLogin, async (req, res, next) => {
     try {
         const id = Number(req.params.id);
         if (!Number.isSafeInteger(id) || id < 1) return fail(res, 404, 'Announcement not found.');
-        const gone = (await queryFor(req)('DELETE FROM school_announcements OUTPUT DELETED.id WHERE id = @id AND school_id = @school',
-            { id: [sql.Int, id], school: [sql.Int, req.schoolId] })).recordset;
-        if (!gone.length) return fail(res, 404, 'Announcement not found.');
+        const result = await queryFor(req)('DELETE FROM school_announcements WHERE id = @id AND school_id = @school',
+            { id: [sql.Int, id], school: [sql.Int, req.schoolId] });
+        const removed = (result.rowsAffected || []).reduce((sum, n) => sum + n, 0);
+        if (!removed) return fail(res, 404, 'Announcement not found.');
         res.json({ status: 'success', data: { id } });
     } catch (err) { next(err); }
 });
