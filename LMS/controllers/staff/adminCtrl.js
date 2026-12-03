@@ -205,28 +205,30 @@ exports.getAdminStatsCtrl = asyncHandler(async (req, res) => {
 exports.getAdminAnalyticsCtrl = asyncHandler(async (req, res) => {
     await poolConnect;
 
+    // SQL Server and PostgreSQL: camelCase columns and aliases quoted, flags as sql.Bit inputs, fee types compared in
+    // lower case (SQL Server ignored case, and fees are saved as 'Registration', 'Tuition', …).
     const [enrollmentResult, teacherResult, feeResult] = await Promise.all([
-        pool.request().query(`
+        pool.request().input('no', sql.Bit, false).query(`
             SELECT c.section, COUNT(s.id) AS count
             FROM students s
-            JOIN classes c ON c.id = s.currentClassLevel
-            WHERE s.isWithdrawn = 0
+            JOIN classes c ON c.id = s."currentClassLevel"
+            WHERE s."isWithdrawn" = @no
             GROUP BY c.section
         `),
         pool.request().query(`
-            SELECT section, employmentType, status, COUNT(*) AS count
+            SELECT section, "employmentType", status, COUNT(*) AS count
             FROM teachers
-            GROUP BY section, employmentType, status
+            GROUP BY section, "employmentType", status
         `),
-        pool.request().query(`
-            SELECT c.section, c.name AS className,
-                   SUM(CASE WHEN sf.fee_type = 'registration' THEN sf.amount ELSE 0 END) AS registration,
-                   SUM(CASE WHEN sf.fee_type = 'tuition' THEN sf.amount ELSE 0 END) AS tuition,
+        pool.request().input('yes', sql.Bit, true).query(`
+            SELECT c.section, c.name AS "className",
+                   SUM(CASE WHEN LOWER(sf.fee_type) = 'registration' THEN sf.amount ELSE 0 END) AS registration,
+                   SUM(CASE WHEN LOWER(sf.fee_type) = 'tuition' THEN sf.amount ELSE 0 END) AS tuition,
                    SUM(sf.amount) AS total
             FROM student_fees sf
             JOIN students s ON s.id = sf.student_id
-            JOIN classes c ON c.id = s.currentClassLevel
-            WHERE sf.paid = 1
+            JOIN classes c ON c.id = s."currentClassLevel"
+            WHERE sf.paid = @yes
             GROUP BY c.section, c.name
         `),
     ]);

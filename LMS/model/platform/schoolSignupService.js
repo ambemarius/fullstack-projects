@@ -7,7 +7,10 @@
 // because the older screens would otherwise show it the first school's records.
 const crypto = require('node:crypto');
 const bcrypt = require('bcrypt');
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+const { insertReturning, rowsChanged, FOR_UPDATE } = require('../../config/sqlDialect');
+// SQL runs on SQL Server and PostgreSQL. Row locks: WITH (UPDLOCK, HOLDLOCK) on SQL Server, FOR UPDATE on PostgreSQL.
+const HOLD = engine === 'postgres' ? '' : 'WITH (UPDLOCK, HOLDLOCK)'; // portable-sql: ignore (SQL Server branch)
 
 const SYSTEMS = ['Anglophone', 'Francophone', 'Bilingual'];
 const FUNCTIONS = ['Principal', 'Vice-principal', 'Discipline master', 'Bursar', 'Head of studies', 'IT officer', 'Proprietor / founder', 'Other'];
@@ -71,8 +74,12 @@ async function defaultTransaction() {
         rollback: () => tx.rollback(),
     };
 }
+// Is row-level security on? SQL Server: an enabled security policy (migration 024). PostgreSQL: tables with
+// row-level security enabled and forced (migrations/postgres/024).
 async function defaultIsolationReady(query) {
-    const row = (await query('SELECT COUNT(*) AS n FROM sys.security_policies WHERE is_enabled = 1')).recordset[0];
+    const row = (await query(engine === 'postgres'
+        ? "SELECT COUNT(*) AS n FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity AND relforcerowsecurity"
+        : 'SELECT COUNT(*) AS n FROM sys.security_policies WHERE is_enabled = 1')).recordset[0]; // portable-sql: ignore (SQL Server branch)
     return row.n > 0;
 }
 
@@ -141,7 +148,7 @@ function createSchoolSignupService({ query = defaultQuery, transaction = default
 
     async function list(status = 'pending') {
         const st = ['pending', 'approved', 'rejected', 'all'].includes(status) ? status : 'pending';
-        const rows = (await query(`SELECT TOP (500) ${COLUMNS} ${FROM} WHERE @status = 'all' OR r.status = @status ORDER BY r.created_at DESC`,
+        const rows = (await query(`SELECT ${COLUMNS} ${FROM} ${st === 'all' ? '' : 'WHERE r.status = @status'} ORDER BY r.created_at DESC OFFSET 0 ROWS FETCH NEXT 500 ROWS ONLY`,
             { status: [sql.VarChar(12), st] })).recordset;
         const counts = (await query("SELECT status, COUNT(*) AS n FROM school_signup_requests GROUP BY status")).recordset;
         return { status: st, requests: rows, counts: Object.fromEntries(['pending', 'approved', 'rejected'].map(s => [s, counts.find(c => c.status === s)?.n || 0])), isolationReady: await isolationReady(query) };
@@ -154,19 +161,19 @@ function createSchoolSignupService({ query = defaultQuery, transaction = default
         }
         const tx = await transaction();
         try {
-            const r = (await tx.query(`SELECT * FROM school_signup_requests WITH (UPDLOCK, HOLDLOCK) WHERE id = @id`, { id: [sql.Int, requestId] })).recordset[0];
+            const r = (await tx.query(`SELECT * FROM school_signup_requests ${HOLD} WHERE id = @id ${FOR_UPDATE}`, { id: [sql.Int, requestId] })).recordset[0];
             if (!r) throw fail(404, 'Request not found.');
             if (r.status !== 'pending') throw fail(409, `This request was already ${r.status}.`);
-            const clash = (await tx.query('SELECT 1 AS x FROM schools WITH (UPDLOCK, HOLDLOCK) WHERE UPPER(code) = UPPER(@code)', { code: [sql.NVarChar(50), r.proposed_code] })).recordset.length;
+            const clash = (await tx.query(`SELECT 1 AS x FROM schools ${HOLD} WHERE UPPER(code) = UPPER(@code) ${FOR_UPDATE}`, { code: [sql.NVarChar(50), r.proposed_code] })).recordset.length;
             if (clash) throw fail(409, `The school code ${r.proposed_code} is already in use.`);
-            const schoolId = (await tx.query(`INSERT INTO schools (code, name, education_system, status) OUTPUT INSERTED.id VALUES (@code, @name, @system, 'active')`, {
+            const schoolId = (await tx.query(insertReturning('INSERT INTO schools (code, name, education_system, status)', "VALUES (@code, @name, @system, 'active')", ['id']), {
                 code: [sql.NVarChar(50), r.proposed_code], name: [sql.NVarChar(200), r.school_name], system: [sql.VarChar(20), r.education_system],
             })).recordset[0].id;
             await tx.query(`INSERT INTO Admins (name, email, password, role, school_id) VALUES (@name, @email, @hash, 'Admin', @school)`, {
                 name: [sql.NVarChar(200), r.admin_name], email: [sql.NVarChar(255), r.admin_email], hash: [sql.NVarChar(255), r.admin_password_hash], school: [sql.Int, schoolId],
             });
-            await tx.query(`UPDATE school_signup_requests SET status = 'approved', reviewed_by = @actor, reviewed_at = SYSUTCDATETIME(), activated_school_id = @school WHERE id = @id`,
-                { actor: [sql.Int, actor.id], school: [sql.Int, schoolId], id: [sql.Int, requestId] });
+            await tx.query(`UPDATE school_signup_requests SET status = 'approved', reviewed_by = @actor, reviewed_at = @now, activated_school_id = @school WHERE id = @id`,
+                { actor: [sql.Int, actor.id], school: [sql.Int, schoolId], id: [sql.Int, requestId], now: [sql.DateTime2, new Date()] });
             await tx.commit();
             return { id: requestId, status: 'approved', schoolId, schoolCode: r.proposed_code, adminEmail: r.admin_email };
         } catch (error) {
@@ -178,9 +185,9 @@ function createSchoolSignupService({ query = defaultQuery, transaction = default
     async function reject(actor, id, note) {
         const requestId = positiveId(id, 'request');
         const reason = text(note, 'reason', 500, { min: 3, field: 'note' });
-        const updated = (await query(`UPDATE school_signup_requests SET status = 'rejected', reviewed_by = @actor, reviewed_at = SYSUTCDATETIME(), review_note = @note
-            OUTPUT INSERTED.id WHERE id = @id AND status = 'pending'`, { actor: [sql.Int, actor.id], note: [sql.NVarChar(500), reason], id: [sql.Int, requestId] })).recordset;
-        if (!updated.length) throw fail(409, 'This request is not waiting for validation.');
+        const updated = rowsChanged(await query(`UPDATE school_signup_requests SET status = 'rejected', reviewed_by = @actor, reviewed_at = @now, review_note = @note
+            WHERE id = @id AND status = 'pending'`, { actor: [sql.Int, actor.id], note: [sql.NVarChar(500), reason], id: [sql.Int, requestId], now: [sql.DateTime2, new Date()] }));
+        if (!updated) throw fail(409, 'This request is not waiting for validation.');
         return { id: requestId, status: 'rejected' };
     }
 

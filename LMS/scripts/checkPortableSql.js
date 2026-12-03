@@ -44,7 +44,7 @@ const TSQL = [
     [/\bLEN\s*\(/i, 'LEN(): use LENGTH() on PostgreSQL / LEN on SQL Server (differs): compute in JS'],
     [/@@ROWCOUNT|@@IDENTITY/i, '@@ROWCOUNT: use rowsAffected in JS'],
     [/\bdbo\./i, 'dbo.: leave the schema out (PostgreSQL has no dbo schema)'],
-    [/\bsys\.(tables|columns|indexes|objects|foreign_keys|check_constraints|key_constraints|default_constraints)\b/i, 'sys. catalog: SQL Server only'],
+    [/\bsys\.(tables|columns|indexes|objects|foreign_keys|check_constraints|key_constraints|default_constraints|security_policies|security_predicates|triggers|schemas)\b/i, 'sys. catalog: SQL Server only'],
 ];
 
 const SQL_HINT = /\b(SELECT|INSERT\s+INTO|UPDATE\s+\w|DELETE\s+FROM|MERGE|EXEC|CASE\s+WHEN|LEFT\s+JOIN|INNER\s+JOIN|ORDER\s+BY|GROUP\s+BY|WHERE)\b/i;

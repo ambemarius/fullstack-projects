@@ -22,24 +22,24 @@ function createPlatformConsoleService({ query = defaultQuery } = {}) {
     }
 
     // One line per school. "Last 30 days" counts show whether a school is really using KodoSchool.
+    // SQL Server and PostgreSQL: the 30-day cut-off is computed here, flags are sql.Bit inputs.
     async function schools() {
         const rows = (await query(`
-            WITH since AS (SELECT DATEADD(day, -30, SYSUTCDATETIME()) AS d)
             SELECT s.id, s.code, s.name, s.status, s.education_system, s.created_at,
-                (SELECT COUNT(*) FROM students x WHERE x.school_id = s.id AND x.isWithdrawn = 0) AS students,
+                (SELECT COUNT(*) FROM students x WHERE x.school_id = s.id AND x."isWithdrawn" = @no) AS students,
                 (SELECT COUNT(*) FROM teachers x WHERE x.school_id = s.id AND x.status = 'active') AS teachers,
                 (SELECT COUNT(*) FROM classes x WHERE x.school_id = s.id) AS classes,
                 (SELECT COUNT(*) FROM Admins x WHERE x.school_id = s.id AND LOWER(x.role) = 'admin') AS admins,
-                (SELECT COUNT(*) FROM subject_scores x, since WHERE x.school_id = s.id AND x.updated_at >= since.d) AS marks_30d,
-                (SELECT COUNT(*) FROM attendance_registers x, since WHERE x.school_id = s.id AND x.created_at >= since.d) AS registers_30d,
-                (SELECT COUNT(*) FROM finance_payments x, since WHERE x.school_id = s.id AND x.created_at >= since.d) AS payments_30d,
+                (SELECT COUNT(*) FROM subject_scores x WHERE x.school_id = s.id AND x.updated_at >= @since) AS marks_30d,
+                (SELECT COUNT(*) FROM attendance_registers x WHERE x.school_id = s.id AND x.created_at >= @since) AS registers_30d,
+                (SELECT COUNT(*) FROM finance_payments x WHERE x.school_id = s.id AND x.created_at >= @since) AS payments_30d,
                 (SELECT MAX(v) FROM (VALUES
                     ((SELECT MAX(updated_at) FROM subject_scores x WHERE x.school_id = s.id)),
                     ((SELECT MAX(created_at) FROM attendance_registers x WHERE x.school_id = s.id)),
                     ((SELECT MAX(created_at) FROM finance_payments x WHERE x.school_id = s.id)),
                     ((SELECT MAX(occurred_at) FROM library_events x WHERE x.school_id = s.id)),
                     ((SELECT MAX(created_at) FROM lab_requests x WHERE x.school_id = s.id))) AS a(v)) AS last_activity
-            FROM schools s ORDER BY s.name`)).recordset;
+            FROM schools s ORDER BY s.name`, { since: [sql.DateTime2, new Date(Date.now() - 30 * 86400000)], no: [sql.Bit, false] })).recordset;
         const pending = (await query("SELECT COUNT(*) AS n FROM school_signup_requests WHERE status = 'pending'")).recordset[0].n;
         const totals = rows.reduce((t, r) => ({
             schools: t.schools + 1, active: t.active + (r.status === 'active' ? 1 : 0),
@@ -66,9 +66,10 @@ function createPlatformConsoleService({ query = defaultQuery } = {}) {
 
     async function audit(limit = 200) {
         const top = Math.min(500, Math.max(1, Number(limit) || 200));
-        return (await query(`SELECT TOP (${top}) l.id, l.action, l.target_type, l.target_id, l.detail, l.created_at, p.name AS by_name,
-                CASE WHEN l.target_type = 'school' THEN (SELECT name FROM schools WHERE CONVERT(nvarchar(50), id) = l.target_id) END AS school_name
-            FROM platform_audit_log l LEFT JOIN platform_admins p ON p.id = l.platform_admin_id ORDER BY l.created_at DESC, l.id DESC`)).recordset;
+        return (await query(`SELECT l.id, l.action, l.target_type, l.target_id, l.detail, l.created_at, p.name AS by_name,
+                CASE WHEN l.target_type = 'school' THEN (SELECT name FROM schools WHERE CAST(id AS VARCHAR(50)) = l.target_id) END AS school_name
+            FROM platform_audit_log l LEFT JOIN platform_admins p ON p.id = l.platform_admin_id ORDER BY l.created_at DESC, l.id DESC
+            OFFSET 0 ROWS FETCH NEXT ${top} ROWS ONLY`)).recordset;
     }
 
     return { schools, setStatus, audit, log };
