@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>KodoSchool backup</title>
+<!-- KodoSchool offline viewer (model/backup/offlineViewer.js). Everything is in this file: it works without internet
+     and without KodoSchool. The school's data is in the script element "kodo-data" below. -->
+<style>
+:root { --ink:#18261f; --muted:#5d6f65; --line:#d5e0d8; --soft:#f3f7f4; --brand:#1f5c45; --brand-soft:#e3efe8; --warn:#8a5a00; --warn-soft:#fff5dc; --bad:#a3281c; --ok:#1d6b3a; --bg:#fbfcfb; --card:#fff; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--brand); }
+header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px 20px; background: var(--brand); color: #fff; }
+header.top .brand { font-weight: 700; letter-spacing: .02em; font-size: 15px; opacity: .9; }
+header.top h1 { margin: 0; font-size: 18px; font-weight: 650; flex: 1 1 260px; min-width: 0; }
+header.top h1 small { display: block; font-size: 12px; font-weight: 400; opacity: .85; }
+header.top .tools { display: flex; gap: 8px; align-items: center; }
+.btn { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--brand); }
+.btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+header.top .btn { background: transparent; color: #fff; border-color: rgba(255,255,255,.5); }
+header.top .btn[aria-pressed="true"] { background: #fff; color: var(--brand); border-color: #fff; }
+.notice { margin: 0; padding: 10px 20px; background: var(--warn-soft); color: var(--warn); border-bottom: 1px solid #f0dca8; font-size: 13px; }
+.layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); min-height: calc(100vh - 110px); }
+nav.side { border-right: 1px solid var(--line); background: var(--card); padding: 12px 0; }
+nav.side h2 { margin: 14px 18px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+nav.side button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 18px; cursor: pointer; border-left: 3px solid transparent; }
+nav.side button:hover { background: var(--soft); }
+nav.side button[aria-current="page"] { background: var(--brand-soft); border-left-color: var(--brand); font-weight: 600; }
+nav.side button .count { float: right; color: var(--muted); font-size: 12px; font-weight: 400; }
+main { padding: 20px 24px 40px; min-width: 0; }
+main:focus { outline: none; }
+main h2 { margin: 0 0 4px; font-size: 20px; }
+.sub { color: var(--muted); margin: 0 0 16px; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 12px; }
+.filters label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.filters input, .filters select { min-width: 160px; max-width: 100%; padding: 6px 8px; border: 1px solid #a9b9ae; border-radius: 6px; background: #fff; }
+.filters input[type="search"] { min-width: 240px; }
+.result { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
+.table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); max-height: 70vh; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { position: sticky; top: 0; background: #eaf2ec; font-size: 12px; font-weight: 650; white-space: nowrap; z-index: 1; }
+th button { border: 0; background: none; padding: 0; font-weight: inherit; cursor: pointer; }
+th button::after { content: " \2195"; color: #9aaa9f; }
+th button[data-dir="asc"]::after { content: " \2191"; color: var(--brand); }
+th button[data-dir="desc"]::after { content: " \2193"; color: var(--brand); }
+td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+tbody tr:nth-child(even) td { background: #fafcfb; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--brand-soft); }
+.more { margin-top: 10px; }
+.empty { padding: 24px; text-align: center; color: var(--muted); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+.card h3 { margin: 0 0 10px; font-size: 15px; }
+.pupil-head { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+.photo { width: 104px; height: 124px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; background: var(--soft); flex: none; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; text-align: center; }
+dl.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px 18px; margin: 0; flex: 1; min-width: 240px; }
+dl.facts div { min-width: 0; }
+dl.facts dt { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+dl.facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.totals { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.total { background: var(--soft); border-radius: 8px; padding: 8px 12px; min-width: 120px; }
+.total b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; }
+.total span { font-size: 12px; color: var(--muted); }
+.total.bad b { color: var(--bad); }
+.total.ok b { color: var(--ok); }
+.suggest { list-style: none; margin: 6px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: #fff; max-width: 560px; max-height: 360px; overflow: auto; }
+.suggest li button { width: 100%; text-align: left; border: 0; background: none; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--line); }
+.suggest li button:hover, .suggest li button:focus { background: var(--brand-soft); outline: none; }
+.suggest small { color: var(--muted); }
+.home-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin: 16px 0; }
+.home-grid button { text-align: left; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 14px; cursor: pointer; }
+.home-grid button:hover { border-color: var(--brand); }
+.home-grid b { display: block; font-size: 22px; color: var(--brand); }
+.tt { table-layout: fixed; }
+.tt td { font-size: 12px; height: 46px; }
+.tt td b { display: block; font-size: 12px; }
+.tag { display: inline-block; padding: 1px 7px; border-radius: 99px; background: var(--soft); font-size: 12px; }
+.tag.bad { background: #fde9e6; color: var(--bad); }
+.tag.ok { background: #e3f3e8; color: var(--ok); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+footer { padding: 14px 24px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
+@media (max-width: 800px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  nav.side { border-right: 0; border-bottom: 1px solid var(--line); display: flex; overflow-x: auto; padding: 6px; gap: 4px; }
+  nav.side h2 { display: none; }
+  nav.side button { white-space: nowrap; width: auto; border-left: 0; border-bottom: 3px solid transparent; padding: 8px 10px; }
+  nav.side button[aria-current="page"] { border-bottom-color: var(--brand); }
+  nav.side button .count { display: none; }
+  main { padding: 16px; }
+  .filters input[type="search"], .filters input, .filters select { min-width: 0; width: 100%; }
+  .filters label { flex: 1 1 140px; }
+}
+@media print {
+  header.top .tools, nav.side, .filters, .more, .no-print, .notice { display: none !important; }
+  header.top { background: none; color: #000; border-bottom: 2px solid #000; padding: 0 0 8px; }
+  .layout { display: block; }
+  main { padding: 10px 0; }
+  .table-wrap { max-height: none; overflow: visible; border: 0; }
+  th { position: static; background: #eee; }
+  .card { border: 1px solid #999; break-inside: avoid; }
+  body { background: #fff; font-size: 11px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">KodoSchool</span>
+  <h1><span id="schoolName"></span><small id="exportedOn"></small></h1>
+  <div class="tools">
+    <button type="button" class="btn" data-lang="en" aria-pressed="false">English</button>
+    <button type="button" class="btn" data-lang="fr" aria-pressed="false">Français</button>
+    <button type="button" class="btn" id="printBtn" data-t="Print">Print</button>
+  </div>
+</header>
+<p class="notice" id="notice"></p>
+<div class="layout">
+  <nav class="side" id="nav" aria-label="Sections"></nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<footer id="footer"></footer>
+<noscript><p style="padding:20px">Turn on JavaScript in your browser to read this backup, or open the spreadsheets folder with Excel. / Activez JavaScript dans votre navigateur pour lire cette sauvegarde, ou ouvrez le dossier spreadsheets avec Excel.</p></noscript>
+<script type="application/json" id="kodo-data">__KODOSCHOOL_DATA__</script>
+<script>
+(function () {
+  'use strict';
+  var DATA = JSON.parse(document.getElementById('kodo-data').textContent);
+  var PAGE = 200;
+
+  // ------------------------------------------------------------ words (English / French)
+  var FR = {
+    'Print': 'Imprimer', 'Home': 'Accueil', 'Find a pupil': 'Rechercher un élève', 'People': 'Personnes', 'Teaching': 'Enseignement',
+    'Results': 'Résultats', 'Attendance': 'Absences', 'Finance': 'Finances', 'Library': 'Bibliothèque', 'Laboratory': 'Laboratoire',
+    'Search': 'Rechercher', 'All': 'Tous', 'rows': 'lignes', 'of': 'sur', 'Show more': 'Afficher plus', 'Show all': 'Tout afficher',
+    'No rows match.': 'Aucune ligne ne correspond.', 'Download this list (CSV)': 'Télécharger cette liste (CSV)',
+    'Print this list': 'Imprimer cette liste', 'Type a name or a matricule': 'Tapez un nom ou un matricule',
+    'No pupil found.': 'Aucun élève trouvé.', 'Back to the list': 'Retour à la liste', 'Print this record': 'Imprimer cette fiche',
+    'No photo': 'Pas de photo', 'Photo not found: extract the whole ZIP file first': 'Photo introuvable : extrayez d’abord tout le fichier ZIP',
+    'Parents and guardians': 'Parents et tuteurs', 'Marks': 'Notes', 'Exam results': 'Résultats d’examens', 'Fees and payments': 'Frais et paiements',
+    'Library loans': 'Prêts de bibliothèque', 'Nothing recorded.': 'Rien d’enregistré.', 'Sequence': 'Séquence', 'Subject': 'Matière',
+    'Charged': 'Facturé', 'Paid': 'Payé', 'Balance': 'Solde', 'Absent': 'Absent', 'Late': 'En retard', 'Present': 'Présent',
+    'Justified': 'Justifiées', 'records': 'enregistrements', 'pupils': 'élèves', 'staff': 'personnel', 'classes': 'classes',
+    'Weekly timetable': 'Emploi du temps de la semaine', 'Choose a class to see its week.': 'Choisissez une classe pour voir sa semaine.',
+    'Payments': 'Paiements', 'Charges': 'Facturations', 'Click a pupil to open their record.': 'Cliquez sur un élève pour ouvrir sa fiche.',
+    'Everything in this file works without internet and without KodoSchool.': 'Tout ce fichier fonctionne sans internet et sans KodoSchool.',
+    'This is a copy of the school’s data, made on': 'Ceci est une copie des données de l’établissement, faite le',
+    'Changes cannot be made here. Keep this file safe: it contains personal data.': 'Aucune modification n’est possible ici. Conservez ce fichier en lieu sûr : il contient des données personnelles.',
+    'Exported on': 'Exporté le', 'Times shown in': 'Heures indiquées en', 'School code': 'Code de l’établissement',
+    'What is in this backup': 'Contenu de cette sauvegarde', 'Open': 'Ouvrir',
+    'Section totals': 'Totaux', 'balance due': 'reste à payer', 'Total': 'Total', 'Year': 'Année', 'Term': 'Trimestre',
+    // sheets
+    'Students': 'Élèves', 'Staff': 'Personnel', 'Parents': 'Parents', 'Classes': 'Classes', 'Subjects': 'Matières', 'Class subjects': 'Matières par classe',
+    'Class fees': 'Frais de classe', 'Library books': 'Livres', 'Library history': 'Historique de la bibliothèque', 'Laboratory items': 'Matériel de laboratoire',
+    'Laboratory movements': 'Mouvements du laboratoire', 'Timetable': 'Emploi du temps', 'Academic years': 'Années scolaires',
+    // columns
+    'Matricule': 'Matricule', 'Last name': 'Nom', 'First name': 'Prénom', 'Middle name': 'Deuxième prénom', 'Sex': 'Sexe', 'Date of birth': 'Date de naissance',
+    'Place of birth': 'Lieu de naissance', 'Section': 'Section', 'Class': 'Classe', 'Year of enrolment': 'Année d’inscription', 'Withdrawn': 'Retiré',
+    'Parent / guardian': 'Parent / tuteur', 'Parent phone': 'Téléphone du parent', 'Parent phone 2': 'Téléphone du parent 2', 'Address': 'Adresse',
+    'Region of origin': 'Région d’origine', 'Division': 'Département', 'Medical notes': 'Notes médicales', 'Photo file': 'Fichier photo',
+    'Registered on': 'Inscrit le', 'Type': 'Type', 'Full name': 'Nom complet', 'Email': 'E-mail', 'Phone': 'Téléphone', 'Role': 'Rôle',
+    'Employment type': 'Statut', 'Status': 'Statut', 'Gender': 'Genre', 'ID card number': 'N° de CNI', 'Parent last name': 'Nom du parent',
+    'Parent first name': 'Prénom du parent', 'Child matricule': 'Matricule de l’enfant', 'Child': 'Enfant', 'Child class': 'Classe de l’enfant',
+    'Relationship': 'Lien', 'Stream': 'Série', 'Option': 'Option', 'Rank': 'Rang', 'Class master': 'Professeur principal', 'Pupils': 'Élèves',
+    'Registration fee': 'Frais d’inscription', 'Tuition fee': 'Scolarité', 'PTA fee': 'APE', 'Caution fee': 'Caution', 'Practicals fee': 'Travaux pratiques',
+    'Code': 'Code', 'Name': 'Nom', 'Coefficient': 'Coefficient', 'Pass mark': 'Moyenne requise', 'Categories': 'Catégories', 'Hours per week': 'Heures par semaine',
+    'Has laboratory': 'Laboratoire', 'Description': 'Description', 'Subject code': 'Code matière', 'Teachers (by term)': 'Enseignants (par trimestre)',
+    'Academic year': 'Année scolaire', 'Student': 'Élève', 'Score': 'Note', 'Out of': 'Sur', 'Last changed': 'Dernière modification', 'Exam': 'Examen',
+    'Grade': 'Mention', 'Position': 'Rang', 'Remarks': 'Appréciation', 'Published': 'Publié', 'Date': 'Date', 'Teacher': 'Enseignant', 'Start': 'Début',
+    'End': 'Fin', 'Minutes late': 'Minutes de retard', 'Justification': 'Justification', 'Fee type': 'Type de frais', 'Amount': 'Montant',
+    'Currency': 'Devise', 'Due date': 'Échéance', 'Cancelled': 'Annulé', 'Cancellation reason': 'Motif d’annulation', 'Created on': 'Créé le',
+    'Paid on': 'Payé le', 'For': 'Pour', 'Method': 'Mode', 'Reference': 'Référence', 'Reversed': 'Annulé', 'Reversal reason': 'Motif d’annulation',
+    'Recorded on': 'Enregistré le', 'Accession number': 'N° d’inventaire', 'Title': 'Titre', 'Author': 'Auteur', 'ISBN': 'ISBN', 'Shelf': 'Rayon',
+    'Last action': 'Dernière opération', 'Last action on': 'Date de la dernière opération', 'Pupil (last action)': 'Élève (dernière opération)',
+    'When': 'Quand', 'Action': 'Opération', 'Pupil matricule': 'Matricule de l’élève', 'Pupil': 'Élève', 'Note': 'Remarque', 'Category': 'Catégorie',
+    'Kind': 'Nature', 'Unit': 'Unité', 'In stock': 'En stock', 'Minimum': 'Minimum', 'Location': 'Emplacement', 'Batch': 'Lot', 'Expiry': 'Péremption',
+    'Restricted': 'Accès restreint', 'Hazard': 'Danger', 'Item': 'Article', 'Change': 'Variation', 'By': 'Par', 'Day': 'Jour', 'Room': 'Salle',
+    'From': 'De', 'To': 'À', 'Current': 'En cours', 'Yes': 'Oui', 'No': 'Non',
+    'Monday': 'Lundi', 'Tuesday': 'Mardi', 'Wednesday': 'Mercredi', 'Thursday': 'Jeudi', 'Friday': 'Vendredi', 'Saturday': 'Samedi',
+    'First': 'Premier', 'Second': 'Deuxième', 'Third': 'Troisième'
+  };
+  var lang = 'en';
+  try { lang = localStorage.getItem('kodo-viewer-lang') || ''; } catch (e) { lang = ''; }
+  if (lang !== 'en' && lang !== 'fr') lang = DATA.school.educationSystem === 'Francophone' ? 'fr' : 'en';
+  var hashLang = /(?:^|&)lang=(en|fr)/.exec(location.hash.slice(1));
+  if (hashLang) lang = hashLang[1];
+  function t(s) { return lang === 'fr' && Object.prototype.hasOwnProperty.call(FR, s) ? FR[s] : s; }
+  // values translated only where they are fixed words (Yes/No, days, terms)
+  var VALUE_WORDS = { 'Yes': 1, 'No': 1, 'Monday': 1, 'Tuesday': 1, 'Wednesday': 1, 'Thursday': 1, 'Friday': 1, 'Saturday': 1, 'First': 1, 'Second': 1, 'Third': 1 };
+  // Stored codes shown as words (attendance, library, payment methods, account states).
+  var VALUE_LABELS = {
+    present: ['Present', 'Présent'], absent: ['Absent', 'Absent'], late: ['Late', 'En retard'],
+    checkout: ['Borrowed', 'Emprunté'], renew: ['Renewed', 'Renouvelé'], 'return': ['Returned', 'Rendu'], lost: ['Lost', 'Perdu'], damaged: ['Damaged', 'Endommagé'], repair: ['Repaired', 'Réparé'],
+    cash: ['Cash', 'Espèces'], bank: ['Bank', 'Banque'], mobile: ['Mobile money', 'Mobile money'], other: ['Other', 'Autre'],
+    Male: ['Male', 'Masculin'], Female: ['Female', 'Féminin'],
+    active: ['Active', 'Actif'], suspended: ['Suspended', 'Suspendu'], inactive: ['Inactive', 'Inactif'],
+    receive: ['Received', 'Reçu'], issue: ['Issued', 'Sorti'], approve: ['Approved', 'Approuvé'], decline: ['Declined', 'Refusé'], damage: ['Damaged', 'Endommagé']
+  };
+  function tv(v) {
+    if (typeof v !== 'string') return v;
+    if (VALUE_WORDS[v]) return t(v);
+    if (Object.prototype.hasOwnProperty.call(VALUE_LABELS, v)) return VALUE_LABELS[v][lang === 'fr' ? 1 : 0];
+    return v;
+  }
+  function colon() { return lang === 'fr' ? ' : ' : ': '; }
+
+  // ------------------------------------------------------------ helpers (all text goes through textContent: safe)
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) for (var k in attrs) {
+      if (!Object.prototype.hasOwnProperty.call(attrs, k) || attrs[k] === null || attrs[k] === undefined || attrs[k] === false) continue;
+      if (k === 'text') node.textContent = attrs[k];
+      else if (k === 'onclick' || k === 'oninput' || k === 'onchange' || k === 'onerror') node[k] = attrs[k];
+      else node.setAttribute(k, attrs[k] === true ? '' : attrs[k]);
+    }
+    (children || []).forEach(function (c) { if (c !== null && c !== undefined && c !== false) node.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c); });
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
+  // Years, ranks and sequence numbers are not grouped by thousands (2026, not "2 026").
+  var PLAIN = { 'Year of enrolment': 1, 'From': 1, 'To': 1, 'Rank': 1, 'Sequence': 1, 'Position': 1 };
+  function fmt(v, column) {
+    if (v === null || v === undefined || v === '') return '';
+    if (typeof v === 'number' && column && PLAIN[column]) return String(v);
+    if (typeof v === 'number') return Number.isInteger(v) ? v.toLocaleString(lang === 'fr' ? 'fr-FR' : 'en-GB') : String(Math.round(v * 100) / 100).replace('.', lang === 'fr' ? ',' : '.');
+    return String(tv(v));
+  }
+  function norm(s) { return String(s === null || s === undefined ? '' : s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036F]/g, ''); }
+  function sheet(name) { for (var i = 0; i < DATA.sheets.length; i++) if (DATA.sheets[i].name === name) return DATA.sheets[i]; return null; }
+  function col(s, name) { return s ? s.header.indexOf(name) : -1; }
+  function money(n) { return fmt(Math.round(Number(n) || 0)) + ' XAF'; }
+
+  // ------------------------------------------------------------ navigation
+  var GROUPS = [
+    ['People', ['Students', 'Staff', 'Parents']],
+    ['Teaching', ['Classes', 'Subjects', 'Class subjects', 'Timetable', 'Academic years']],
+    ['Results', ['Marks', 'Exam results']],
+    ['Attendance', ['Attendance']],
+    ['Finance', ['Charges', 'Payments', 'Class fees']],
+    ['Library', ['Library books', 'Library history']],
+    ['Laboratory', ['Laboratory items', 'Laboratory movements']]
+  ];
+  var state = { view: 'home', sheet: null, pupil: null, query: '', filters: {}, sort: null, shown: PAGE };
+
+  function go(next) {
+    state = Object.assign({ view: 'home', sheet: null, pupil: null, query: '', filters: {}, sort: null, shown: PAGE }, next);
+    var parts = ['lang=' + lang];
+    if (state.view === 'sheet') parts.push('sheet=' + encodeURIComponent(state.sheet));
+    if (state.view === 'pupil' && state.pupil) parts.push('pupil=' + encodeURIComponent(state.pupil));
+    if (state.view === 'find') parts.push('find=1');
+    try { history.replaceState(null, '', '#' + parts.join('&')); } catch (e) { /* file:// in some browsers */ }
+    render();
+    document.getElementById('main').focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+
+  function renderNav() {
+    var nav = clear(document.getElementById('nav'));
+    var item = function (label, current, onclick, count) {
+      return el('button', { type: 'button', 'aria-current': current ? 'page' : null, onclick: onclick }, [t(label), count !== undefined ? el('span', { 'class': 'count', text: fmt(count) }) : null]);
+    };
+    nav.appendChild(item('Home', state.view === 'home', function () { go({ view: 'home' }); }));
+    nav.appendChild(item('Find a pupil', state.view === 'find' || state.view === 'pupil', function () { go({ view: 'find' }); }));
+    GROUPS.forEach(function (g) {
+      var present = g[1].filter(function (n) { return sheet(n); });
+      if (!present.length) return;
+      nav.appendChild(el('h2', { text: t(g[0]) }));
+      present.forEach(function (n) {
+        nav.appendChild(item(n, state.view === 'sheet' && state.sheet === n, function () { go({ view: 'sheet', sheet: n }); }, sheet(n).rows.length));
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ home
+  function renderHome(main) {
+    main.appendChild(el('h2', { text: DATA.school.name }));
+    main.appendChild(el('p', { 'class': 'sub', text: t('Everything in this file works without internet and without KodoSchool.') }));
+    var grid = el('div', { 'class': 'home-grid' });
+    var tile = function (label, n, onclick) { return el('button', { type: 'button', onclick: onclick }, [el('b', { text: fmt(n) }), t(label)]); };
+    if (sheet('Students')) main.appendChild(el('p', null, [el('button', { type: 'button', 'class': 'btn primary', text: t('Find a pupil'), onclick: function () { go({ view: 'find' }); } })]));
+    var order = [];
+    GROUPS.forEach(function (g) { g[1].forEach(function (n) { if (sheet(n)) order.push(n); }); });
+    DATA.sheets.forEach(function (s) { if (order.indexOf(s.name) < 0) order.push(s.name); });
+    order.forEach(function (n) { grid.appendChild(tile(n, sheet(n).rows.length, function () { go({ view: 'sheet', sheet: n }); })); });
+    main.appendChild(el('h3', { text: t('What is in this backup') }));
+    main.appendChild(grid);
+    main.appendChild(el('dl', { 'class': 'facts card' }, [
+      el('div', null, [el('dt', { text: t('School code') }), el('dd', { text: DATA.school.code })]),
+      el('div', null, [el('dt', { text: t('Exported on') }), el('dd', { text: DATA.generatedAtLocal })]),
+      el('div', null, [el('dt', { text: t('Times shown in') }), el('dd', { text: DATA.school.timeZone })])
+    ]));
+  }
+
+  // ------------------------------------------------------------ a sheet: search, filters, sort, paging, print, CSV
+  var FILTER_COLUMNS = ['Academic year', 'Term', 'Section', 'Class', 'Child class', 'Type', 'Subject', 'Status', 'Day', 'Category', 'Action'];
+  var PUPIL_KEYS = ['Matricule', 'Child matricule', 'Pupil matricule'];
+
+  function filteredRows(s) {
+    var q = norm(state.query).trim();
+    var words = q ? q.split(/\s+/) : [];
+    var active = Object.keys(state.filters).filter(function (k) { return state.filters[k] !== ''; }).map(function (k) { return [col(s, k), state.filters[k]]; });
+    var rows = s.rows.filter(function (r) {
+      for (var i = 0; i < active.length; i++) if (String(r[active[i][0]] === null ? '' : r[active[i][0]]) !== active[i][1]) return false;
+      if (!words.length) return true;
+      var text = norm(r.join(' '));
+      return words.every(function (w) { return text.indexOf(w) >= 0; });
+    });
+    if (state.sort) {
+      var c = state.sort[0], dir = state.sort[1] === 'asc' ? 1 : -1;
+      rows = rows.slice().sort(function (a, b) {
+        var x = a[c], y = b[c];
+        if (x === y) return 0;
+        if (x === null || x === '') return 1;
+        if (y === null || y === '') return -1;
+        return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), lang, { numeric: true })) * dir;
+      });
+    }
+    return rows;
+  }
+
+  function csvOf(header, rows) {
+    var cell = function (v) {
+      if (v === null || v === undefined) return '';
+      var s = String(v);
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return /[",;\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    // ";" opens correctly in Excel set to French, "," in English: follow the language chosen here.
+    var sep = lang === 'fr' ? ';' : ',';
+    return '\uFEFF' + [header].concat(rows).map(function (r) { return r.map(cell).join(sep); }).join('\r\n') + '\r\n';
+  }
+  function download(name, text) {
+    var url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+    var a = el('a', { href: url, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+  }
+
+  function renderSheet(main) {
+    var s = sheet(state.sheet);
+    if (!s) return go({ view: 'home' });
+    main.appendChild(el('h2', { text: t(s.name) }));
+    var pupilCol = s.name === 'Students' ? col(s, 'Matricule') : -1;
+    if (pupilCol >= 0) main.appendChild(el('p', { 'class': 'sub', text: t('Click a pupil to open their record.') }));
+
+    var filters = el('div', { 'class': 'filters' });
+    var search = el('input', { type: 'search', value: state.query, placeholder: t('Search') + '…', 'aria-label': t('Search') });
+    var timer = null;
+    search.oninput = function () { clearTimeout(timer); timer = setTimeout(function () { state.query = search.value; state.shown = PAGE; drawTable(); }, 150); };
+    filters.appendChild(el('label', null, [t('Search'), search]));
+    FILTER_COLUMNS.forEach(function (name) {
+      var c = col(s, name);
+      if (c < 0) return;
+      var values = {};
+      s.rows.forEach(function (r) { if (r[c] !== null && r[c] !== '') values[String(r[c])] = 1; });
+      var list = Object.keys(values).sort(function (a, b) { return a.localeCompare(b, lang, { numeric: true }); });
+      if (list.length < 2 || list.length > 400) return;
+      var select = el('select', { 'aria-label': t(name) }, [el('option', { value: '', text: t('All') })].concat(list.map(function (v) {
+        return el('option', { value: v, selected: state.filters[name] === v, text: fmt(v) });
+      })));
+      select.onchange = function () { state.filters[name] = select.value; state.shown = PAGE; drawTable(); };
+      filters.appendChild(el('label', null, [t(name), select]));
+    });
+    main.appendChild(filters);
+    var tools = el('p', { 'class': 'no-print' }, [
+      el('button', { type: 'button', 'class': 'btn', text: t('Print this list'), onclick: function () { var keep = state.shown; state.shown = Infinity; drawTable(); window.print(); state.shown = keep; drawTable(); } }), ' ',
+      el('button', { type: 'button', 'class': 'btn', text: t('Download this list (CSV)'), onclick: function () {
+        download(DATA.school.code + '_' + s.file, csvOf(s.header.map(t), filteredRows(s)));
+      } })
+    ]);
+    main.appendChild(tools);
+    var info = el('p', { 'class': 'result', 'aria-live': 'polite' });
+    var gridHolder = el('div');
+    var wrap = el('div', { 'class': 'table-wrap' });
+    var more = el('p', { 'class': 'more' });
+    main.appendChild(info); main.appendChild(gridHolder); main.appendChild(wrap); main.appendChild(more);
+
+    function drawTable() {
+      var rows = filteredRows(s);
+      info.textContent = fmt(rows.length) + ' ' + t('rows') + (rows.length !== s.rows.length ? ' ' + t('of') + ' ' + fmt(s.rows.length) : '');
+      clear(gridHolder);
+      if (s.name === 'Timetable') gridHolder.appendChild(timetableGrid(s, rows));
+      var numeric = s.header.map(function (_h, i) { return rows.length > 0 && rows.slice(0, 50).every(function (r) { return r[i] === null || typeof r[i] === 'number'; }) && rows.some(function (r) { return typeof r[i] === 'number'; }); });
+      var head = el('tr', null, s.header.map(function (h, i) {
+        var dir = state.sort && state.sort[0] === i ? state.sort[1] : null;
+        return el('th', { scope: 'col', 'aria-sort': dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : null }, [
+          el('button', { type: 'button', 'data-dir': dir, text: t(h), onclick: function () {
+            state.sort = [i, dir === 'asc' ? 'desc' : 'asc']; drawTable();
+          } })]);
+      }));
+      var body = el('tbody');
+      rows.slice(0, state.shown).forEach(function (r) {
+        var tr = el('tr', pupilCol >= 0 ? { 'class': 'clickable', tabindex: '0' } : null, r.map(function (v, i) { return el('td', numeric[i] ? { 'class': 'num' } : null, [fmt(v, s.header[i])]); }));
+        if (pupilCol >= 0) {
+          tr.onclick = function () { go({ view: 'pupil', pupil: r[pupilCol] }); };
+          tr.onkeydown = function (e) { if (e.key === 'Enter') go({ view: 'pupil', pupil: r[pupilCol] }); };
+        }
+        body.appendChild(tr);
+      });
+      clear(wrap).appendChild(rows.length ? el('table', null, [el('thead', null, [head]), body]) : el('p', { 'class': 'empty', text: t('No rows match.') }));
+      clear(more);
+      if (rows.length > state.shown) {
+        more.appendChild(el('button', { type: 'button', 'class': 'btn', text: t('Show more'), onclick: function () { state.shown += PAGE * 5; drawTable(); } }));
+        more.appendChild(document.createTextNode(' '));
+        more.appendChild(el('button', { type: 'button', 'class': 'btn', text: t('Show all') + ' (' + fmt(rows.length) + ')', onclick: function () { state.shown = Infinity; drawTable(); } }));
+      }
+    }
+    drawTable();
+  }
+
+  // Timetable: the week of one class as a grid (when one class is chosen).
+  function timetableGrid(s, rows) {
+    var c = { cls: col(s, 'Class'), day: col(s, 'Day'), start: col(s, 'Start'), end: col(s, 'End'), subject: col(s, 'Subject'), teacher: col(s, 'Teacher'), room: col(s, 'Room') };
+    var classes = {};
+    rows.forEach(function (r) { classes[r[c.cls]] = 1; });
+    if (Object.keys(classes).length !== 1) return el('p', { 'class': 'sub', text: t('Choose a class to see its week.') });
+    var days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].filter(function (d) { return rows.some(function (r) { return r[c.day] === d; }); });
+    var slots = {};
+    rows.forEach(function (r) { slots[(r[c.start] || '') + '–' + (r[c.end] || '')] = r[c.start] || ''; });
+    var keys = Object.keys(slots).sort(function (a, b) { return String(slots[a]).localeCompare(String(slots[b])); });
+    var table = el('table', { 'class': 'tt' }, [
+      el('thead', null, [el('tr', null, [el('th', { text: '' })].concat(days.map(function (d) { return el('th', { text: t(d) }); })))]),
+      el('tbody', null, keys.map(function (k) {
+        return el('tr', null, [el('th', { scope: 'row', text: k })].concat(days.map(function (d) {
+          var r = rows.filter(function (x) { return x[c.day] === d && (x[c.start] || '') + '–' + (x[c.end] || '') === k; })[0];
+          return el('td', null, r ? [el('b', { text: r[c.subject] || '' }), r[c.teacher] || '', r[c.room] ? ' · ' + r[c.room] : ''] : []);
+        })));
+      }))
+    ]);
+    return el('div', { 'class': 'card' }, [el('h3', { text: t('Weekly timetable') + ' — ' + Object.keys(classes)[0] }), el('div', { 'class': 'table-wrap' }, [table])]);
+  }
+
+  // ------------------------------------------------------------ find a pupil, and the pupil's record
+  function renderFind(main) {
+    var s = sheet('Students');
+    main.appendChild(el('h2', { text: t('Find a pupil') }));
+    if (!s) { main.appendChild(el('p', { 'class': 'empty', text: t('No pupil found.') })); return; }
+    var c = { m: col(s, 'Matricule'), last: col(s, 'Last name'), first: col(s, 'First name'), mid: col(s, 'Middle name'), cls: col(s, 'Class') };
+    var input = el('input', { type: 'search', placeholder: t('Type a name or a matricule'), 'aria-label': t('Type a name or a matricule'), autocomplete: 'off', value: state.query });
+    var list = el('ul', { 'class': 'suggest', role: 'list' });
+    var show = function () {
+      var words = norm(input.value).trim().split(/\s+/).filter(Boolean);
+      clear(list);
+      var found = s.rows.filter(function (r) {
+        var text = norm([r[c.m], r[c.last], r[c.first], r[c.mid], r[c.cls]].join(' '));
+        return words.every(function (w) { return text.indexOf(w) >= 0; });
+      }).slice(0, 60);
+      if (!found.length) { list.appendChild(el('li', null, [el('p', { 'class': 'empty', text: t('No pupil found.') })])); return; }
+      found.forEach(function (r) {
+        list.appendChild(el('li', null, [el('button', { type: 'button', onclick: function () { go({ view: 'pupil', pupil: r[c.m] }); } }, [
+          [r[c.last], r[c.first], r[c.mid]].filter(Boolean).join(' ') + '  ', el('small', { text: (r[c.m] || '') + (r[c.cls] ? ' · ' + r[c.cls] : '') })])]));
+      });
+    };
+    input.oninput = function () { state.query = input.value; show(); };
+    main.appendChild(el('div', { 'class': 'filters' }, [el('label', null, [t('Search'), input])]));
+    main.appendChild(list);
+    show();
+    setTimeout(function () { input.focus(); }, 0);
+  }
+
+  function rowsFor(name, matricule) {
+    var s = sheet(name);
+    if (!s) return null;
+    var key = -1;
+    for (var i = 0; i < PUPIL_KEYS.length && key < 0; i++) key = col(s, PUPIL_KEYS[i]);
+    if (key < 0) return null;
+    return { s: s, rows: s.rows.filter(function (r) { return r[key] === matricule; }) };
+  }
+  function simpleTable(s, rows, columns) {
+    if (!rows.length) return el('p', { 'class': 'sub', text: t('Nothing recorded.') });
+    var idx = columns.map(function (n) { return col(s, n); });
+    return el('div', { 'class': 'table-wrap' }, [el('table', null, [
+      el('thead', null, [el('tr', null, columns.map(function (n) { return el('th', { scope: 'col', text: t(n) }); }))]),
+      el('tbody', null, rows.map(function (r) { return el('tr', null, idx.map(function (i) { return el('td', typeof r[i] === 'number' ? { 'class': 'num' } : null, [fmt(r[i], s.header[i])]); })); }))
+    ])]);
+  }
+
+  function renderPupil(main) {
+    var students = sheet('Students');
+    var found = rowsFor('Students', state.pupil);
+    if (!found || !found.rows.length) { main.appendChild(el('p', { 'class': 'empty', text: t('No pupil found.') })); return; }
+    var r = found.rows[0], s = students;
+    var v = function (n) { return r[col(s, n)]; };
+    main.appendChild(el('p', { 'class': 'no-print' }, [
+      el('button', { type: 'button', 'class': 'btn', text: '← ' + t('Back to the list'), onclick: function () { go({ view: 'find' }); } }), ' ',
+      el('button', { type: 'button', 'class': 'btn primary', text: t('Print this record'), onclick: function () { window.print(); } })
+    ]));
+    var photoPath = DATA.photos[state.pupil];
+    var photo = photoPath
+      ? el('img', { 'class': 'photo', src: photoPath, alt: [v('First name'), v('Last name')].join(' ') })
+      : el('div', { 'class': 'photo', text: t('No photo') });
+    if (photoPath) photo.onerror = function () { photo.replaceWith(el('div', { 'class': 'photo', text: t('Photo not found: extract the whole ZIP file first') })); };
+    var facts = ['Matricule', 'Class', 'Section', 'Sex', 'Date of birth', 'Place of birth', 'Year of enrolment', 'Withdrawn', 'Region of origin', 'Division', 'Address', 'Parent / guardian', 'Parent phone', 'Parent phone 2', 'Medical notes', 'Registered on']
+      .filter(function (n) { return col(s, n) >= 0 && v(n) !== null && v(n) !== ''; })
+      .map(function (n) { return el('div', null, [el('dt', { text: t(n) }), el('dd', { text: fmt(v(n), n) })]); });
+    main.appendChild(el('div', { 'class': 'card' }, [
+      el('h2', { text: [v('Last name'), v('First name'), v('Middle name')].filter(Boolean).join(' ') }),
+      el('div', { 'class': 'pupil-head' }, [photo, el('dl', { 'class': 'facts' }, facts)])
+    ]));
+
+    var parents = rowsFor('Parents', state.pupil);
+    if (parents) main.appendChild(el('div', { 'class': 'card' }, [el('h3', { text: t('Parents and guardians') }),
+      simpleTable(parents.s, parents.rows, ['Parent last name', 'Parent first name', 'Relationship', 'Phone', 'Email'])]));
+
+    var marks = rowsFor('Marks', state.pupil);
+    if (marks) {
+      var ms = marks.s, mc = { y: col(ms, 'Academic year'), term: col(ms, 'Term'), seq: col(ms, 'Sequence'), subject: col(ms, 'Subject'), score: col(ms, 'Score'), out: col(ms, 'Out of') };
+      var groups = {};
+      marks.rows.forEach(function (m) { var k = (m[mc.y] || '') + '|' + (m[mc.term] || ''); (groups[k] = groups[k] || []).push(m); });
+      var box = el('div', { 'class': 'card' }, [el('h3', { text: t('Marks') })]);
+      var keys = Object.keys(groups);
+      if (!keys.length) box.appendChild(el('p', { 'class': 'sub', text: t('Nothing recorded.') }));
+      keys.forEach(function (k) {
+        var list = groups[k], subjects = {}, seqs = {};
+        list.forEach(function (m) { subjects[m[mc.subject]] = subjects[m[mc.subject]] || {}; subjects[m[mc.subject]][m[mc.seq]] = m; seqs[m[mc.seq]] = 1; });
+        var seqList = Object.keys(seqs).sort();
+        box.appendChild(el('h3', { text: k.split('|')[0] + ' · ' + t('Term') + colon() + fmt(k.split('|')[1]) }));
+        box.appendChild(el('div', { 'class': 'table-wrap' }, [el('table', null, [
+          el('thead', null, [el('tr', null, [el('th', { text: t('Subject') })].concat(seqList.map(function (q) { return el('th', { text: t('Sequence') + ' ' + q }); })))]),
+          el('tbody', null, Object.keys(subjects).sort().map(function (name) {
+            return el('tr', null, [el('td', { text: name })].concat(seqList.map(function (q) {
+              var m = subjects[name][q];
+              return el('td', { 'class': 'num' }, [m ? fmt(m[mc.score]) + ' / ' + fmt(m[mc.out]) : '']);
+            })));
+          }))
+        ])]));
+      });
+      main.appendChild(box);
+    }
+
+    var exams = rowsFor('Exam results', state.pupil);
+    if (exams && exams.rows.length) main.appendChild(el('div', { 'class': 'card' }, [el('h3', { text: t('Exam results') }),
+      simpleTable(exams.s, exams.rows, ['Academic year', 'Term', 'Exam', 'Subject', 'Score', 'Grade', 'Status', 'Remarks'])]));
+
+    var att = rowsFor('Attendance', state.pupil);
+    if (att) {
+      var st = col(att.s, 'Status'), just = col(att.s, 'Justified');
+      var absent = att.rows.filter(function (a) { return a[st] === 'absent'; }).length, late = att.rows.filter(function (a) { return a[st] === 'late'; }).length;
+      var justified = att.rows.filter(function (a) { return a[just] === 'Yes'; }).length;
+      var missed = att.rows.filter(function (a) { return a[st] !== 'present'; });
+      main.appendChild(el('div', { 'class': 'card' }, [el('h3', { text: t('Attendance') }),
+        el('div', { 'class': 'totals' }, [
+          el('div', { 'class': 'total' + (absent ? ' bad' : '') }, [el('b', { text: fmt(absent) }), el('span', { text: t('Absent') })]),
+          el('div', { 'class': 'total' }, [el('b', { text: fmt(late) }), el('span', { text: t('Late') })]),
+          el('div', { 'class': 'total' }, [el('b', { text: fmt(justified) }), el('span', { text: t('Justified') })])
+        ]),
+        simpleTable(att.s, missed, ['Date', 'Subject', 'Start', 'End', 'Status', 'Minutes late', 'Justified', 'Justification'])]));
+    }
+
+    var charges = rowsFor('Charges', state.pupil), payments = rowsFor('Payments', state.pupil), fees = rowsFor('Class fees', state.pupil);
+    if (charges || payments || fees) {
+      var box2 = el('div', { 'class': 'card' }, [el('h3', { text: t('Fees and payments') })]);
+      if (charges) {
+        var cs = charges.s, live = charges.rows.filter(function (c) { return c[col(cs, 'Cancelled')] !== 'Yes'; });
+        var sum = function (name) { return live.reduce(function (a, c) { return a + (Number(c[col(cs, name)]) || 0); }, 0); };
+        var balance = sum('Balance');
+        box2.appendChild(el('div', { 'class': 'totals' }, [
+          el('div', { 'class': 'total' }, [el('b', { text: money(sum('Amount')) }), el('span', { text: t('Charged') })]),
+          el('div', { 'class': 'total ok' }, [el('b', { text: money(sum('Paid')) }), el('span', { text: t('Paid') })]),
+          el('div', { 'class': 'total' + (balance > 0 ? ' bad' : ' ok') }, [el('b', { text: money(balance) }), el('span', { text: t('Balance') })])
+        ]));
+        box2.appendChild(el('h3', { text: t('Charges') }));
+        box2.appendChild(simpleTable(cs, charges.rows, ['Academic year', 'Description', 'Amount', 'Due date', 'Paid', 'Balance', 'Cancelled']));
+      }
+      if (payments) { box2.appendChild(el('h3', { text: t('Payments') })); box2.appendChild(simpleTable(payments.s, payments.rows, ['Paid on', 'For', 'Amount', 'Method', 'Reference', 'Reversed'])); }
+      if (fees && fees.rows.length) { box2.appendChild(el('h3', { text: t('Class fees') })); box2.appendChild(simpleTable(fees.s, fees.rows, ['Fee type', 'Amount', 'Paid'])); }
+      main.appendChild(box2);
+    }
+
+    var loans = rowsFor('Library history', state.pupil);
+    if (loans && loans.rows.length) main.appendChild(el('div', { 'class': 'card' }, [el('h3', { text: t('Library loans') }),
+      simpleTable(loans.s, loans.rows, ['When', 'Action', 'Title', 'Accession number', 'Due date'])]));
+  }
+
+  // ------------------------------------------------------------ page
+  function render() {
+    document.documentElement.lang = lang;
+    document.title = 'KodoSchool — ' + DATA.school.name;
+    document.getElementById('schoolName').textContent = DATA.school.name + ' (' + DATA.school.code + ')';
+    document.getElementById('exportedOn').textContent = t('Exported on') + ' ' + DATA.generatedAtLocal;
+    document.getElementById('notice').textContent = t('This is a copy of the school’s data, made on') + ' ' + DATA.generatedAtLocal + '. ' +
+      t('Changes cannot be made here. Keep this file safe: it contains personal data.');
+    document.getElementById('footer').textContent = 'KodoSchool · ' + DATA.school.code + ' · ' + t('Exported on') + ' ' + DATA.generatedAtLocal;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-lang]'), function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-lang') === lang)); });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-t]'), function (b) { b.textContent = t(b.getAttribute('data-t')); });
+    renderNav();
+    var main = clear(document.getElementById('main'));
+    if (state.view === 'sheet') renderSheet(main);
+    else if (state.view === 'find') renderFind(main);
+    else if (state.view === 'pupil') renderPupil(main);
+    else renderHome(main);
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-lang]'), function (b) {
+    b.onclick = function () {
+      lang = b.getAttribute('data-lang');
+      try { localStorage.setItem('kodo-viewer-lang', lang); } catch (e) { /* private window */ }
+      go(Object.assign({}, state));
+    };
+  });
+  document.getElementById('printBtn').onclick = function () { window.print(); };
+
+  // Start from the address (#sheet=Marks, #pupil=STU-1-1, #find=1, filters such as &Class=Form1), so a view can be bookmarked.
+  var h = {};
+  location.hash.slice(1).split('&').forEach(function (p) { var kv = p.split('='); if (kv[0]) h[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || ''); });
+  var startFilters = {};
+  FILTER_COLUMNS.forEach(function (name) { if (h[name] !== undefined) startFilters[name] = h[name]; });
+  if (h.pupil) go({ view: 'pupil', pupil: h.pupil });
+  else if (h.sheet && sheet(h.sheet)) go({ view: 'sheet', sheet: h.sheet, filters: startFilters });
+  else if (h.find) go({ view: 'find' });
+  else go({ view: 'home' });
+})();
+</script>
+</body>
+</html>

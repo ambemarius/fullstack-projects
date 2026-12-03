@@ -1,20 +1,30 @@
 {
   "name": "lms",
   "version": "1.0.0",
-  "description": "School Management System for Secondary school",
+  "description": "KodoSchool: school management system for secondary schools",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "start:pg": "node --env-file=config/.env.postgres server.js",
     "server": "nodemon server.js",
     "test": "node --require ./tests/setup.cjs --test --test-concurrency=1 tests/*.test.js",
     "test:sql": "node --require ./tests/setup.cjs --test --test-concurrency=1 tests/sql/*.test.js",
     "test:finance": "node --require ./tests/setup.cjs --test --test-concurrency=1 tests/sql/finance-workflows.test.js tests/sql/finance-batch.test.js tests/sql/inventory-workflows.test.js",
     "check:practice": "node scripts/checkSchoolPractice.js",
     "check:ui": "node scripts/checkUiRoutes.js",
+    "migrate:pg": "node --env-file=config/.env.postgres scripts/migratePostgres.js --production",
+    "check:portable-sql": "node scripts/checkPortableSql.js",
     "setup": "node scripts/setupAcademic.js",
     "seed": "node scripts/seedAdmin.js",
     "seed:demo": "node scripts/seedDemo.js",
-    "init": "node scripts/setupAcademic.js && node scripts/seedAdmin.js"
+    "seed:pg": "node --env-file=config/.env.postgres scripts/seedAdmin.js",
+    "seed:demo:pg": "node --env-file=config/.env.postgres scripts/seedDemo.js",
+    "export:school": "node scripts/exportSchool.js",
+    "export:school:pg": "node --env-file=config/.env.postgres scripts/exportSchool.js",
+    "init": "node scripts/setupAcademic.js && node scripts/seedAdmin.js",
+    "timetable:export": "node scripts/timetable/exportInputs.js",
+    "timetable:schedule": "node scripts/timetable/schedule.js",
+    "qa": "node scripts/qa/preDeployCheck.js"
   },
   "keywords": [
     "lms",
@@ -29,10 +39,18 @@
     "ejs": "^6.0.1",
     "express": "^5.2.1",
     "express-async-handler": "^1.2.0",
+    "express-rate-limit": "^8.7.4",
+    "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.11.0",
     "mssql": "^12.5.5",
     "multer": "^2.5.0",
+    "pg": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
     "nodemon": "^3.1.14"
   }
 }

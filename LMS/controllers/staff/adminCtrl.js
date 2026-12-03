@@ -10,6 +10,10 @@ const verifyToken = require('../../utils/verifyToken')
 const {isLegacyAdministrator}=require('../../utils/legacyAccountRole');
 const { sql, pool, poolConnect } = require('../../config/database');
 const { setAuthCookie } = require('../../utils/authCookie');
+const { findLoginAccount } = require('../../utils/loginSchool');
+// The account and school a sign-in opens: super administrators type the school code, other accounts are found
+// in the school whose administrator created them (tests may swap the school resolver).
+const loginAccount = (req, options) => findLoginAccount({ ...options, schoolCode: (req.body || {}).schoolCode, resolveSchool: req.app.locals.resolveLoginSchool });
 
 // build an Error carrying an HTTP status (read by the global error handler)
 const httpError = (status, message) => {
@@ -64,12 +68,13 @@ exports.loginadminCtrl = asyncHandler(async (req, res) => {
     }
 
 
-        // find the admin by email
-        const user = await Admin.findByEmail(email);
-
-        // verify the password against the stored hash
-        const isMatch = user && isLegacyAdministrator(user.role) && await Admin.verifyPassword(password, user.password);
-        if (!user || !isMatch) {
+        // the super administrator types the school code; find the admin by email inside that school
+        const { account: user, schoolId } = await loginAccount(req, {
+            requireCode: true, identifier: email,
+            findAll: async (e, school) => (await Admin.findAllForLogin(e, school)).filter(a => isLegacyAdministrator(a.role)),
+            verify: hash => Admin.verifyPassword(password, hash),
+        });
+        if (!user) {
             return res.status(401).json({
                 status: 'error',
                 message: 'Invalid login credentials'
@@ -78,7 +83,7 @@ exports.loginadminCtrl = asyncHandler(async (req, res) => {
 
         // issue a JWT and return it (the client sends it back as "Bearer <token>")
         const version = req.app.locals.legacyCredentialVersionsEnabled ? await require('../../model/identity/legacyCredentialVersion').legacyCredentialVersion('admin',user.id,undefined,user.password) : undefined;
-        const token = generateToken(user.id, 'admin', version);
+        const token = generateToken(user.id, 'admin', version, schoolId);
         setAuthCookie(res, token);
 
         // never send the password hash back
@@ -133,6 +138,15 @@ exports.updateadminCtrl = asyncHandler(async (req, res) => {
 //@desc delete admin
 //@route DELETE /api/v1/admin/:id
 exports.deleteadminCtrl = asyncHandler(async (req, res) => {
+    const targetId = Number(req.params.id);
+    if (targetId === Number(req.userAuth.id)) {
+        throw httpError(409, 'You cannot delete the account you are signed in with');
+    }
+    const admins = await Admin.getAll();
+    const remaining = admins.filter(a => isLegacyAdministrator(a.role) && Number(a.id) !== targetId);
+    if (remaining.length === 0) {
+        throw httpError(409, 'At least one administrator account must remain');
+    }
     const ok = await Admin.remove(req.params.id);
     if (!ok) throw httpError(404, 'Admin not found');
     res.status(200).json({ status: 'success', message: 'Admin deleted' });
@@ -191,28 +205,30 @@ exports.getAdminStatsCtrl = asyncHandler(async (req, res) => {
 exports.getAdminAnalyticsCtrl = asyncHandler(async (req, res) => {
     await poolConnect;
 
+    // SQL Server and PostgreSQL: camelCase columns and aliases quoted, flags as sql.Bit inputs, fee types compared in
+    // lower case (SQL Server ignored case, and fees are saved as 'Registration', 'Tuition', …).
     const [enrollmentResult, teacherResult, feeResult] = await Promise.all([
-        pool.request().query(`
+        pool.request().input('no', sql.Bit, false).query(`
             SELECT c.section, COUNT(s.id) AS count
             FROM students s
-            JOIN classes c ON c.id = s.currentClassLevel
-            WHERE s.isWithdrawn = 0
+            JOIN classes c ON c.id = s."currentClassLevel"
+            WHERE s."isWithdrawn" = @no
             GROUP BY c.section
         `),
         pool.request().query(`
-            SELECT section, employmentType, status, COUNT(*) AS count
+            SELECT section, "employmentType", status, COUNT(*) AS count
             FROM teachers
-            GROUP BY section, employmentType, status
+            GROUP BY section, "employmentType", status
         `),
-        pool.request().query(`
-            SELECT c.section, c.name AS className,
-                   SUM(CASE WHEN sf.fee_type = 'registration' THEN sf.amount ELSE 0 END) AS registration,
-                   SUM(CASE WHEN sf.fee_type = 'tuition' THEN sf.amount ELSE 0 END) AS tuition,
+        pool.request().input('yes', sql.Bit, true).query(`
+            SELECT c.section, c.name AS "className",
+                   SUM(CASE WHEN LOWER(sf.fee_type) = 'registration' THEN sf.amount ELSE 0 END) AS registration,
+                   SUM(CASE WHEN LOWER(sf.fee_type) = 'tuition' THEN sf.amount ELSE 0 END) AS tuition,
                    SUM(sf.amount) AS total
             FROM student_fees sf
             JOIN students s ON s.id = sf.student_id
-            JOIN classes c ON c.id = s.currentClassLevel
-            WHERE sf.paid = 1
+            JOIN classes c ON c.id = s."currentClassLevel"
+            WHERE sf.paid = @yes
             GROUP BY c.section, c.name
         `),
     ]);

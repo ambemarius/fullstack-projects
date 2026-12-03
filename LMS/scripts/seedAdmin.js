@@ -8,8 +8,32 @@
  */
 const Admin = require('../model/staff/admin');
 
+// A fresh install has no school row; school-scoped modules need exactly one.
+// Runs on SQL Server and PostgreSQL (DB_ENGINE).
+async function ensureSchool() {
+    const { sql, engine, pool, poolConnect } = require('../config/database');
+    await poolConnect;
+    const active = (await pool.request().query("SELECT id, code FROM schools WHERE status = 'active'")).recordset;
+    if (active.length > 1) throw new Error('More than one active school; single-school seeding does not apply');
+    if (!active.length) {
+        const code = process.env.SCHOOL_CODE, name = process.env.SCHOOL_NAME;
+        const system = process.env.SCHOOL_SYSTEM || 'Bilingual';
+        if (!/^[A-Z0-9_-]{2,50}$/.test(code || '') || !name || name.length > 200 || !['Anglophone', 'Francophone', 'Bilingual'].includes(system)) {
+            throw new Error('Set SCHOOL_CODE (A-Z, 0-9, _ or -), SCHOOL_NAME and optionally SCHOOL_SYSTEM (Anglophone, Francophone or Bilingual)');
+        }
+        await pool.request()
+            .input('code', sql.NVarChar(50), code).input('name', sql.NVarChar(200), name).input('system', sql.VarChar(20), system)
+            .query("INSERT INTO schools (code, name, education_system, status) VALUES (@code, @name, @system, 'active')");
+        console.log(`Created school ${code}.`);
+    }
+    // Stored procedure from migration 011: EXEC on SQL Server, CALL on PostgreSQL.
+    await pool.request().query(engine === 'postgres' ? 'CALL lms_apply_single_school_defaults()' : 'EXEC lms_apply_single_school_defaults');
+    return (await pool.request().query("SELECT id FROM schools WHERE status = 'active'")).recordset[0].id;
+}
+
 async function main() {
     require('../config/environment').loadEnvironment();
+    const schoolId = await ensureSchool();
     const name = process.env.ADMIN_NAME || 'Super Admin';
     const email = process.env.ADMIN_EMAIL;
     const password = process.env.ADMIN_PASSWORD;
@@ -23,7 +47,9 @@ async function main() {
         return;
     }
 
-    const admin = await Admin.create({ name, email, password, role: 'admin' });
+    // Every school row needs its school (migration 021): create the administrator inside it.
+    const { runWithSchool } = require('../utils/tenant');
+    const admin = await runWithSchool(schoolId, () => Admin.create({ name, email, password, role: 'admin' }));
     console.log('Seeded admin:');
     console.table([{ id: admin.id, name: admin.name, email: admin.email, role: admin.role }]);
     console.log('Administrator provisioned. Use the credentials supplied through your local configuration.');

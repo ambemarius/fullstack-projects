@@ -2,7 +2,9 @@
  * Populate the whole app with realistic demo data.
  *   node scripts/seedDemo.js
  *
- * Safe to re-run (guards on unique keys). Assumes tables exist (run npm run setup first).
+ * Safe to re-run (guards on unique keys). Runs on SQL Server and PostgreSQL (DB_ENGINE).
+ * Needs the migrated database and exactly one active school (npm run seed creates it); every row is created
+ * inside that school. The default classes, time slots and Cameroon locations are added if missing.
  */
 const Admin = require('../model/staff/admin');
 const Subject = require('../model/Academic/subject');
@@ -56,10 +58,13 @@ async function ensureTeachers() {
     const email = `${s.code.toLowerCase()}.teacher@school.local`;
     let row = await Teacher.findByEmail(email);
     if (!row) {
+      const government = !(s.code === 'FRE' || s.code === 'CIT');
+      // First and last name are required, and Government teachers need a matricule file (a placeholder name here).
       row = await Teacher.create({
-        name: `${s.name} Teacher`, email, password: 'Teacher@123',
+        firstName: s.name, lastName: 'Teacher', email, password: 'Teacher@123',
         phone: '67' + (1000000 + Math.floor(Math.abs(Math.sin(s.code.length * 7)) * 8999999)).toString().slice(0, 7),
-        employmentType: s.code === 'FRE' || s.code === 'CIT' ? 'Part-time' : 'Government',
+        employmentType: government ? 'Government' : 'Part-time',
+        matriculeFile: government ? `demo-matricule-${s.code.toLowerCase()}.pdf` : null,
         section: 'Anglophone',
       });
     }
@@ -69,6 +74,20 @@ async function ensureTeachers() {
 }
 
 async function main() {
+  const { pool, poolConnect } = require('../config/database');
+  const { runWithSchool, runWithoutSchool } = require('../utils/tenant');
+  await poolConnect;
+  const schools = (await runWithoutSchool(() => pool.request().query("SELECT id FROM schools WHERE status = 'active'"))).recordset;
+  if (schools.length !== 1) throw new Error('Demo data needs exactly one active school: run npm run seed first.');
+  return runWithSchool(schools[0].id, seedSchool);
+}
+
+async function seedSchool() {
+  // Reference data the demo builds on (each step skips what already exists).
+  await ClassModel.seedDefaults();
+  await TimeSlot.seed();
+  await require('../model/Academic/location').seed();
+
   const admin = await Admin.findByEmail('admin@school.local')
     || await Admin.create({ name: 'Super Admin', email: 'admin@school.local', password: 'Admin@123', role: 'admin' });
 
@@ -216,4 +235,6 @@ async function generateClass(classId, term, yearId, adminId) {
   return { placed: entries.length, overflow };
 }
 
-main().then(() => process.exit(0)).catch(e => { console.error('Seed failed:', e.message); process.exit(1); });
+if (require.main === module) main().then(() => process.exit(0)).catch(e => { console.error('Seed failed:', e.message); process.exit(1); });
+
+module.exports = { main };

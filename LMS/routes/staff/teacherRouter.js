@@ -6,6 +6,7 @@ const {
     getAllTeachersCtrl,
     getTeacherProfileCtrl,
     updateTeacherProfileCtrl,
+    changeOwnPasswordCtrl,
     getMySubjectsCtrl,
     getMyStudentsCtrl,
     assignTeacherCtrl,
@@ -17,12 +18,13 @@ const {
 const isLogin = require('../../middlewares/isLogin');               // admin auth
 const isTeacherLogin = require('../../middlewares/isTeacherLogin'); // teacher auth
 const { uploadSingle } = require('../../middlewares/upload');
+const { loginRateLimit } = require('../../middlewares/loginRateLimit');
 
 // admin registers a teacher (with optional matricule file upload)
 teacherRouter.post('/register', isLogin, ...uploadSingle('matriculeFile', { category: 'document', subDir: 'matricules' }), registerTeacherCtrl);
 
 // teacher login (public)
-teacherRouter.post('/login', loginTeacherCtrl);
+teacherRouter.post('/login', loginRateLimit, loginTeacherCtrl);
 
 // admin lists all teachers
 teacherRouter.get('/', isLogin, getAllTeachersCtrl);
@@ -30,6 +32,7 @@ teacherRouter.get('/', isLogin, getAllTeachersCtrl);
 // teacher's own profile + scoped views (all declared before '/:id')
 teacherRouter.get('/profile', isTeacherLogin, getTeacherProfileCtrl);
 teacherRouter.put('/profile', isTeacherLogin, updateTeacherProfileCtrl);
+teacherRouter.post('/change-password', isTeacherLogin, changeOwnPasswordCtrl);
 teacherRouter.get('/my-subjects', isTeacherLogin, getMySubjectsCtrl);
 teacherRouter.get('/my-students', isTeacherLogin, getMyStudentsCtrl);
 

@@ -1,4 +1,4 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
 
 const DEFAULT_SLOTS = [
     { slot: 1, start: '07:30', end: '08:30', break: false, order: 1 },
@@ -15,9 +15,11 @@ const DEFAULT_SLOTS = [
 
 const TimeSlotModel = {
     async createTable() {
+        // On PostgreSQL the table comes from migrations/postgres (001); this legacy SQL Server DDL is not used.
+        if (engine === 'postgres') return;
         await poolConnect;
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'time_slots')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'time_slots') -- portable-sql: ignore (SQL Server only, skipped on PostgreSQL)
             CREATE TABLE time_slots (
                 id          INT IDENTITY(1,1) PRIMARY KEY,
                 slot_number INT NOT NULL,
@@ -58,7 +60,8 @@ const TimeSlotModel = {
     async getTeaching() {
         await poolConnect;
         const result = await pool.request()
-            .query("SELECT * FROM time_slots WHERE is_break = 0 ORDER BY sort_order");
+            .input('no', sql.Bit, false)
+            .query('SELECT * FROM time_slots WHERE is_break = @no ORDER BY sort_order');
         return result.recordset;
     },
 };

@@ -1,4 +1,5 @@
-const { sql, pool, poolConnect } = require('../../config/database');
+const { sql, engine, pool, poolConnect } = require('../../config/database');
+// SQL runs on SQL Server and PostgreSQL: camelCase aliases are quoted (AS "classSubjectId").
 
 /**
  * Links subjects to classes, and teachers to those class-subjects per term.
@@ -10,12 +11,14 @@ const { sql, pool, poolConnect } = require('../../config/database');
  *                              Same (class_subject, term) with >1 teacher = co-teaching.
  */
 const ClassSubjectModel = {
+    // Legacy SQL Server DDL: on PostgreSQL the tables come from migrations/postgres (001, 007).
     async createTable() {
+        if (engine === 'postgres') return;
         await poolConnect;
 
         // The offering: a subject taught in a class.
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'class_subjects')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'class_subjects') -- portable-sql: ignore
             CREATE TABLE class_subjects (
                 id           INT IDENTITY(1,1) PRIMARY KEY,
                 class_id     INT NOT NULL,
@@ -30,14 +33,14 @@ const ClassSubjectModel = {
 
         await poolConnect;
         await pool.request().query(`
-            IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('class_subjects') AND name = 'coefficient')
+            IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('class_subjects') AND name = 'coefficient') -- portable-sql: ignore
                 AND (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('class_subjects') AND name = 'coefficient' AND is_nullable = 1)
                 ALTER TABLE class_subjects ALTER COLUMN coefficient DECIMAL(4,2) NOT NULL;
         `);
 
         // The teacher assignment(s) for an offering.
         await pool.request().query(`
-            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'class_subject_teachers')
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'class_subject_teachers') -- portable-sql: ignore
             CREATE TABLE class_subject_teachers (
                 id               INT IDENTITY(1,1) PRIMARY KEY,
                 class_subject_id INT NOT NULL,
@@ -81,8 +84,9 @@ const ClassSubjectModel = {
             .input('subjectId', sql.Int, subjectId)
             .input('coefficient', sql.Decimal(4, 2), coefficient)
             .query(`
-                IF NOT EXISTS (SELECT 1 FROM class_subjects WHERE class_id = @classId AND subject_id = @subjectId)
-                INSERT INTO class_subjects (class_id, subject_id, coefficient) VALUES (@classId, @subjectId, @coefficient);
+                INSERT INTO class_subjects (class_id, subject_id, coefficient)
+                SELECT @classId, @subjectId, @coefficient
+                WHERE NOT EXISTS (SELECT 1 FROM class_subjects WHERE class_id = @classId AND subject_id = @subjectId)
             `);
         return this.findOffering(classId, subjectId);
     },
@@ -127,13 +131,15 @@ const ClassSubjectModel = {
             .input('csId', sql.Int, classSubjectId)
             .input('teacherId', sql.Int, teacherId)
             .input('term', sql.NVarChar(10), term)
+            // The term arrives once, as a VALUES row (v): PostgreSQL refuses a text input used both as a value and in a comparison.
             .query(`
-                IF NOT EXISTS (
-                    SELECT 1 FROM class_subject_teachers
-                    WHERE class_subject_id = @csId AND teacher_id = @teacherId AND term = @term
-                )
                 INSERT INTO class_subject_teachers (class_subject_id, teacher_id, term)
-                VALUES (@csId, @teacherId, @term);
+                SELECT v.cs, v.teacher, v.term
+                FROM (VALUES (@csId, @teacherId, @term)) AS v (cs, teacher, term)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM class_subject_teachers
+                    WHERE class_subject_id = v.cs AND teacher_id = v.teacher AND term = v.term
+                )
             `);
     },
 
@@ -144,10 +150,10 @@ const ClassSubjectModel = {
             .input('teacherId', sql.Int, teacherId)
             .query(`
                 SELECT cst.term,
-                       cs.id   AS classSubjectId,
-                       c.id    AS classId,
-                       c.section, c.name AS className, c.stream,
-                       s.id    AS subjectId,
+                       cs.id   AS "classSubjectId",
+                       c.id    AS "classId",
+                       c.section, c.name AS "className", c.stream,
+                       s.id    AS "subjectId",
                        s.name  AS subject,
                        s.code  AS code
                 FROM class_subject_teachers cst
@@ -174,12 +180,12 @@ const ClassSubjectModel = {
         }
 
         const result = await request.query(`
-            SELECT cs.id   AS classSubjectId,
-                   s.id    AS subjectId,
+            SELECT cs.id   AS "classSubjectId",
+                   s.id    AS "subjectId",
                    s.name  AS subject,
                    s.code  AS code,
                    cst.term AS term,
-                   t.id    AS teacherId,
+                   t.id    AS "teacherId",
                    t.name  AS teacher
             FROM class_subjects cs
             JOIN subjects s          ON s.id = cs.subject_id

@@ -67,15 +67,17 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
         .input('classId', sql.Int, +classId)
         .input('term', sql.NVarChar(10), term)
         .input('academicYearId', sql.Int, +academicYearId)
+        .input('no', sql.Bit, false)
+        // SQL Server and PostgreSQL: camelCase columns and aliases quoted, the withdrawn flag as a sql.Bit input.
         .query(`
-            SELECT s.id AS studentId, s.firstName, s.middleName, s.lastName, s.matricule, s.sex,
-                   cs.id AS classSubjectId, subj.name AS subjectName, subj.code AS subjectCode,
+            SELECT s.id AS "studentId", s."firstName", s."middleName", s."lastName", s.matricule, s.sex,
+                   cs.id AS "classSubjectId", subj.name AS "subjectName", subj.code AS "subjectCode",
                    cs.coefficient,
                    ss1.score AS seq1, ss1.max_score AS max1,
                    ss2.score AS seq2, ss2.max_score AS max2,
                    subj.passmark
             FROM students s
-            JOIN class_subjects cs ON cs.class_id = s.currentClassLevel
+            JOIN class_subjects cs ON cs.class_id = s."currentClassLevel"
             JOIN subjects subj ON subj.id = cs.subject_id
             LEFT JOIN subject_scores ss1 ON ss1.student_id = s.id
                 AND ss1.class_subject_id = cs.id
@@ -87,10 +89,10 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
                 AND ss2.academic_year_id = @academicYearId
                 AND ss2.term = @term
                 AND ss2.sequence = 2
-            WHERE s.currentClassLevel = @classId
-              AND s.isWithdrawn = 0
-              AND s.academicYearId = @academicYearId
-            ORDER BY s.lastName, s.firstName, subj.name
+            WHERE s."currentClassLevel" = @classId
+              AND s."isWithdrawn" = @no
+              AND (s."academicYearId" IS NULL OR s."academicYearId" = @academicYearId) -- same roster as mark sheets and bulletins
+            ORDER BY s."lastName", s."firstName", subj.name
         `);
 
     })();
@@ -132,7 +134,7 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
             avg,
             grade: gradeResult ? gradeResult.grade : null,
             remark: gradeResult ? gradeResult.remark : null,
-            passmark: r.passmark || 50,
+            passmark: r.passmark && r.passmark <= 20 ? r.passmark : 10, // marks are out of 20
             maxScore: max1,
         });
 
@@ -142,20 +144,36 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
         }
     }
 
+    // Absence hours ("heures d'absence") for the bulletin, from the term's attendance registers.
+    const attendance = classInfo.school_id
+        ? await require('../../model/attendance/attendanceService').createAttendanceService()
+            .classTotals({ schoolId: classInfo.school_id }, { classId: +classId, yearId: +academicYearId, term })
+        : new Map();
+    const noAbsence = { periods: 0, absences: 0, absentHours: 0, justifiedHours: 0, unjustifiedHours: 0, lates: 0, lateMinutes: 0 };
+
     const students = Array.from(studentMap.values()).map(s => ({
         ...s,
         overallAvg: s.totalCoefficient > 0 ? s.weightedTotal / s.totalCoefficient : null,
+        attendance: attendance.get(s.studentId) || noAbsence,
     }));
 
     // Sort by overall average descending
     students.sort((a, b) => (b.overallAvg ?? -1) - (a.overallAvg ?? -1));
 
-    // Assign positions
-    students.forEach((s, i) => { s.position = i + 1; });
+    // Positions only for students with an average; equal averages share a place (ex aequo: 1, 2, 2, 4).
+    let lastAvg = null, lastPosition = 0;
+    students.forEach((s, i) => {
+        if (s.overallAvg === null) { s.position = null; return; }
+        const rounded = Math.round(s.overallAvg * 100) / 100;
+        s.position = rounded === lastAvg ? lastPosition : i + 1;
+        lastAvg = rounded; lastPosition = s.position;
+    });
 
     // KPIs
-    const classGeneralAvg = students.length > 0
-        ? students.reduce((sum, s) => sum + (s.overallAvg ?? 0), 0) / students.length
+    // Students without any mark yet are left out of the class average instead of counting as 0.
+    const averaged = students.filter(s => s.overallAvg !== null);
+    const classGeneralAvg = averaged.length > 0
+        ? averaged.reduce((sum, s) => sum + s.overallAvg, 0) / averaged.length
         : 0;
 
     const subjectStats = {};
@@ -190,7 +208,7 @@ exports.getReportCardCtrl = asyncHandler(async (req, res) => {
         ? subjectAverages.reduce((a, b) => a.classAvg < b.classAvg ? a : b)
         : null;
 
-    const passThreshold = section === 'Francophone' ? 10 : 50;
+    const passThreshold = 10; // averages are out of 20 in both sections
 
     res.status(200).json({
         status: 'success',

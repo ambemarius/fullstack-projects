@@ -4,37 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Admin Dashboard — LMS</title>
-  <link rel="stylesheet" href="/css/style.css" />
+  <link rel="stylesheet" href="/css/style.css?v=<%= locals.assetVersion || '' %>" />
 <%- include('partials/workspace-assets') %></head>
-<body class="lms-ui  admin-body"<% if (typeof canonicalAcademicEnabled !== 'undefined' && canonicalAcademicEnabled) { %> data-canonical-academic="true"<% } %><% if (typeof canonicalAuxiliaryEnabled !== 'undefined' && canonicalAuxiliaryEnabled) { %> data-canonical-auxiliary="true"<% } %>>
-  <aside class="sidebar" id="sidebar">
-    <div class="sidebar-brand">
-      <span class="sidebar-logo">LYCEE BATOURI
-        
-      </span>
-      <span class="sidebar-sub">Admin Panel</span>
-    </div>
-    <nav class="sidebar-nav">
-      <button class="sidebar-tab" data-tab="home">
-        <span class="tab-icon"><%- include('partials/hub-icon',{icon:'grid'}) %></span> Home
-      </button>
-      <button class="sidebar-tab" data-tab="registration">
-        <span class="tab-icon"><%- include('partials/hub-icon',{icon:'people'}) %></span> Registration
-      </button>
-      <button class="sidebar-tab" data-tab="finance">
-        <span class="tab-icon"><%- include('partials/hub-icon',{icon:'wallet'}) %></span> Finance
-      </button>
-      <button class="sidebar-tab" data-tab="evaluation">
-        <span class="tab-icon"><%- include('partials/hub-icon',{icon:'book'}) %></span> Evaluation
-      </button>
-      <button class="sidebar-tab" data-tab="personnel">
-        <span class="tab-icon"><%- include('partials/hub-icon',{icon:'shield'}) %></span> Personnel
-      </button>
-    </nav>
-    <div class="sidebar-footer">
-      <button id="sidebarLogout" class="sidebar-logout">&#x1F6AA; Logout</button>
-    </div>
-  </aside>
+<% const wsBase = (typeof workspaceBaseUrl !== 'undefined' && workspaceBaseUrl) ? String(workspaceBaseUrl).replace(/\/+$/, '') : ''; %>
+<body class="lms-ui  admin-body" data-workspace-base="<%= wsBase %>"<% if (typeof canonicalPersonnelEnabled !== 'undefined' && canonicalPersonnelEnabled) { %> data-canonical-personnel="true"<% } %><% if (typeof canonicalAcademicEnabled !== 'undefined' && canonicalAcademicEnabled) { %> data-canonical-academic="true"<% } %><% if (typeof canonicalAuxiliaryEnabled !== 'undefined' && canonicalAuxiliaryEnabled) { %> data-canonical-auxiliary="true"<% } %>>
+<%- include('partials/admin-sidebar', { inDashboard: true }) %>
 
   <div class="admin-main">
     <header class="admin-topbar">
@@ -44,14 +18,14 @@
       </div>
       <div class="admin-topbar-right">
         <span id="adminInfo" class="admin-info">Loading&hellip;</span>
-        <button id="topLogout" class="btn btn-secondary btn-sm">Logout</button>
+        <button id="topLogout" class="btn btn-secondary btn-sm">Sign out</button>
       </div>
     </header>
 
-    <div class="admin-content"><% if (typeof canonicalAcademicLinksEnabled !== 'undefined' && canonicalAcademicLinksEnabled) { %><p data-canonical-courses="true">Manage subject memberships, explicit teaching assignments and raw marks in the <a href="https://localhost:2027/courses">school course workspace</a>.</p><% } %>
-<%- include('partials/workspace-wayfinding',{workspaceMode:'Original application',workspaceHome:'https://localhost:2027/school'}) %>
+    <div class="admin-content"><% if (typeof canonicalAcademicLinksEnabled !== 'undefined' && canonicalAcademicLinksEnabled) { %><p data-canonical-courses="true">Manage subject memberships, teaching assignments and raw marks in the <% if (wsBase) { %><a href="<%= wsBase %>/courses">school course workspace</a><% } else { %>school course workspace<% } %>.</p><% } %>
+<%- include('partials/workspace-wayfinding',{workspaceMode:'Original application',workspaceHome:'/school'}) %>
       <% if (typeof canonicalPersonnelEnabled !== 'undefined' && canonicalPersonnelEnabled) { %>
-      <p class="card">Student and teacher registration now uses your school workspace. <a href="https://localhost:2027/registration">Open registration</a>. Other registration tools: <a href="#registration/subject">Subjects</a> · <a href="#registration/classes">Classes</a> · <a href="#registration/academic-years">Academic years</a> · <a href="#registration/auxiliary">Auxiliary staff</a>.</p>
+      <p class="card">Student and teacher registration uses your school workspace.<% if (wsBase) { %> <a href="<%= wsBase %>/registration">Open registration</a>.<% } %> Other registration tools: <a href="#registration/subject">Subjects</a>, <a href="#registration/classes">Classes</a>, <a href="#registration/academic-years">Academic years</a>, <a href="#registration/auxiliary">Auxiliary staff</a>.</p>
       <% } %>
       <!-- ===== HOME TAB ===== -->
       <section class="tab-panel active" id="tab-home">
@@ -62,24 +36,41 @@
           </div>
           
         </div>
+        <p id="backupReminder" role="status" hidden></p>
         <div class="stats-row" id="statsRow">
           <div class="stat-card"><div class="stat-num" id="statTeachers">—</div><div class="stat-label">Teachers</div></div>
           <div class="stat-card"><div class="stat-num" id="statStudents">—</div><div class="stat-label">Students</div></div>
           <div class="stat-card"><div class="stat-num" id="statSubjects">—</div><div class="stat-label">Subjects</div></div>
           <div class="stat-card"><div class="stat-num" id="statClasses">—</div><div class="stat-label">Classes</div></div>
         </div>
+        <section class="card ann-card" aria-labelledby="annTitle">
+          <h2 id="annTitle">School announcements</h2>
+          <p class="muted">Post a short notice to everyone, all staff, teachers, students or parents. It shows in their notification bell between the two dates.</p>
+          <form id="annForm" class="ann-form" novalidate>
+            <label class="ann-wide">Title <input id="annTitleInput" maxlength="150" required placeholder="e.g. Sequence 3 marks due Friday 14 February"></label>
+            <label class="ann-wide">Message (optional) <textarea id="annBody" maxlength="600" rows="2"></textarea></label>
+            <label>Who sees it
+              <select id="annAudience"><option value="everyone">Everyone</option><option value="staff">All staff</option><option value="teachers">Teachers</option><option value="students">Students</option><option value="parents">Parents</option></select>
+            </label>
+            <label>First day <input type="date" id="annStarts" required></label>
+            <label>Last day <input type="date" id="annEnds" required></label>
+            <button type="submit" class="btn">Post announcement</button>
+          </form>
+          <p id="annMsg" class="msg" role="status" aria-live="polite"></p>
+          <ul class="ann-list" id="annList"></ul>
+        </section>
       </section>
 
       <!-- ===== REGISTRATION TAB ===== -->
       <section class="tab-panel" id="tab-registration">
         <!-- Sub-tabs -->
-        <div class="reg-subtabs">
-          <button class="reg-subtab active" data-sub="student">Student</button>
-          <button class="reg-subtab" data-sub="teacher">Teacher</button>
-          <button class="reg-subtab" data-sub="subject">Subject</button>
-          <button class="reg-subtab" data-sub="classes">Classes</button>
-          <button class="reg-subtab" data-sub="auxiliary">Auxiliary Staff</button>
-          <button class="reg-subtab" data-sub="academic-years">Academic Years</button>
+        <div class="reg-subtabs" role="tablist" aria-label="Registration">
+          <button class="reg-subtab active" role="tab" data-sub="student" aria-controls="sub-student" aria-selected="true">Students</button>
+          <button class="reg-subtab" role="tab" data-sub="teacher" aria-controls="sub-teacher" aria-selected="false" tabindex="-1">Teachers</button>
+          <button class="reg-subtab" role="tab" data-sub="subject" aria-controls="sub-subject" aria-selected="false" tabindex="-1">Subjects</button>
+          <button class="reg-subtab" role="tab" data-sub="classes" aria-controls="sub-classes" aria-selected="false" tabindex="-1">Classes</button>
+          <button class="reg-subtab" role="tab" data-sub="auxiliary" aria-controls="sub-auxiliary" aria-selected="false" tabindex="-1">Auxiliary staff</button>
+          <button class="reg-subtab" role="tab" data-sub="academic-years" aria-controls="sub-academic-years" aria-selected="false" tabindex="-1">Academic years</button>
         </div>
 
         <!-- ===== STUDENT SUB-TAB ===== -->
@@ -132,7 +123,14 @@
                 <div class="reg-row-3">
                   <label >Matricule <input id="sMatricule" placeholder="e.g. STU-OO1-OO1" required /></label>
                   <label>Password <input id="sPassword" type="password" required /></label>
-                  <label>&nbsp;</label>
+                  <div class="reg-photo-field">
+                    <label for="sPhoto">Photo <span class="muted">(JPEG, PNG or WebP, at most 5 MB)</span></label>
+                    <div class="reg-photo-row">
+                      <img id="sPhotoPreview" class="reg-photo-preview" alt="Pupil photo" hidden />
+                      <input id="sPhoto" type="file" accept="image/jpeg,image/png,image/webp" />
+                    </div>
+                    <label class="reg-photo-remove" id="sPhotoRemoveRow" hidden><input type="checkbox" id="sPhotoRemove" /> Remove the photo</label>
+                  </div>
                 </div>
                 <!-- Parent / Guardian section -->
                 <div class="reg-section-divider">Parent / Guardian Information</div>
@@ -150,28 +148,25 @@
 
               <!-- Right: Fees section -->
               <div class="reg-student-fees">
-                <div class="reg-fees-header">Fees Details</div>
-                <div class="reg-fees-body" id="studentFeesBody">
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="Registration" aria-label="Registration selected" /> <span>Registration</span><input type="number" class="sf-amt" data-fee="Registration" aria-label="Registration amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="IDCard" aria-label="ID card selected" /> <span>ID Card</span><input type="number" class="sf-amt" data-fee="IDCard" aria-label="ID card amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="Tuition" aria-label="Tuition selected" /> <span>Tuition</span><input type="number" class="sf-amt" data-fee="Tuition" aria-label="Tuition amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="PTA" aria-label="PTA selected" /> <span>PTA</span><input type="number" class="sf-amt" data-fee="PTA" aria-label="PTA amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="Sportware" aria-label="Sportswear selected" /> <span>Sportswear</span><input type="number" class="sf-amt" data-fee="Sportware" aria-label="Sportswear amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="Practicals" aria-label="Practicals selected" /> <span>Practicals</span><input type="number" class="sf-amt" data-fee="Practicals" aria-label="Practicals amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="IT" aria-label="IT selected" /> <span>IT</span><input type="number" class="sf-amt" data-fee="IT" aria-label="IT amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="Examination" aria-label="Examination selected" /> <span>Examination</span><input type="number" class="sf-amt" data-fee="Examination" aria-label="Examination amount" value="0" /></div>
-                  <div class="reg-fee-chk-row"><input type="checkbox" class="sf-chk" data-fee="Textbook" aria-label="Textbook selected" /> <span>Textbook</span><input type="number" class="sf-amt" data-fee="Textbook" aria-label="Textbook amount" value="0" /></div>
+                <div class="reg-fees-header">Fees</div>
+                <div class="reg-fees-body" id="studentFinanceBody">
+                  <p class="muted" id="studentFinanceNote">Fees are charged and paid in Finance. After saving, charge this student there, or charge the whole class from its fee schedule.</p>
+                  <dl class="reg-finance-summary" id="studentFinanceSummary" hidden>
+                    <dt>Charged</dt><dd id="sfCharged">—</dd>
+                    <dt>Paid</dt><dd id="sfPaid">—</dd>
+                    <dt>Outstanding</dt><dd id="sfBalance">—</dd>
+                    <dt>Overdue</dt><dd id="sfOverdue">—</dd>
+                  </dl>
                 </div>
                 <div class="reg-fees-total">
-                  <span>Total Fees</span>
-                  <span id="studentFeesTotal">0 XAF</span>
+                  <a id="studentFinanceLink" href="/finance">Open Finance</a>
                 </div>
               </div>
             </div>
             <div class="student-action-row">
               <button class="reg-btn reg-btn-blue" type="submit" id="studentSubmitBtn">Register Student</button>
             </div>
-            <p id="studentFormMsg" class="msg"></p>
+            <p id="studentFormMsg" class="msg" role="status" aria-live="polite"></p>
           </form>
 
           <!-- Search bar -->
@@ -196,17 +191,17 @@
                   <tr>
                     <th>Matricule</th>
                     <th>Name</th>
-                    <th>Gender</th>
-                    <th>Address</th>
-                    <th>Date of Birth</th>
-                    <th>Region</th>
-                    <th>Division</th>
-                    <th>Place of Birth</th>
+                    <th class="col-secondary">Sex</th>
+                    <th class="col-secondary">Address</th>
+                    <th class="col-secondary">Date of birth</th>
+                    <th class="col-secondary">Region</th>
+                    <th class="col-secondary">Division</th>
+                    <th class="col-secondary">Place of birth</th>
                     <th>Class</th>
-                    <th>Acc Year</th>
-                    <th>Parent/Guardian</th>
-                    <th>Tel</th>
-                    <th>Medical</th>
+                    <th class="col-secondary">Year</th>
+                    <th class="col-secondary">Parent / guardian</th>
+                    <th class="col-secondary">Phone</th>
+                    <th class="col-secondary">Medical</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -308,7 +303,7 @@
             <div class="teacher-action-row">
               <button class="reg-btn reg-btn-blue" type="submit" id="teacherSubmitBtn">Create Teacher</button>
             </div>
-            <p id="teacherFormMsg" class="msg"></p>
+            <p id="teacherFormMsg" class="msg" role="status" aria-live="polite"></p>
           </form>
 
           <!-- Search bar for Teacher -->
@@ -332,10 +327,10 @@
                 <thead>
                   <tr>
                     <th>Name</th>
-                    <th>Email</th>
-                    <th>Phone</th>
+                    <th class="col-secondary">Email</th>
+                    <th class="col-secondary">Phone</th>
                     <th>Section</th>
-                    <th>Employment</th>
+                    <th class="col-secondary">Employment</th>
                     <th>Status</th>
                     <th>Actions</th>
                   </tr>
@@ -376,12 +371,8 @@
                       <option value="Compulsory">Compulsory</option>
                     </select>
                   </label>
-                  <label>Has Lab
-                    <select id="subHasLab">
-                      <option value="">-- Select --</option>
-                      <option value="true">Yes</option>
-                      <option value="false">No</option>
-                    </select>
+                  <label class="check-label" title="Teachers of this subject get Laboratory requests in their portal">
+                    <input type="checkbox" id="subHasLab"> Requires practicals (laboratory)
                   </label>
                 </div>
               </div>
@@ -407,7 +398,7 @@
             <div class="teacher-action-row">
               <button class="reg-btn reg-btn-blue" type="submit" id="subjectSubmitBtn">Create Subject</button>
             </div>
-            <p id="subjectFormMsg" class="msg"></p>
+            <p id="subjectFormMsg" class="msg" role="status" aria-live="polite"></p>
           </form>
 
           <!-- Search bar for Subject -->
@@ -430,7 +421,7 @@
                     <th>Subject Master</th>
                     <th>Class</th>
                     <th>Hours/Week</th>
-                    <th>Has Lab</th>
+                    <th>Practicals</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -565,8 +556,11 @@
               <label>Role
                 <select id="auxRole" required>
                   <option value="">-- Choose Role --</option>
+                  <option>Bursar</option>
                   <option>Accountant</option>
                   <option>Librarian</option>
+                  <option>Laboratory attendant</option>
+                  <option>Discipline master</option>
                   <option>Security</option>
                   <option>Cleaner</option>
                   <option>Driver</option>
@@ -587,7 +581,7 @@
               <label>&nbsp;</label>
             </div>
             <button class="reg-btn reg-btn-blue" type="submit" id="auxSubmitBtn" style="padding:10px 24px;font-size:14px;margin-top:12px">Register Staff</button>
-            <p id="auxiliaryFormMsg" class="msg"></p>
+            <p id="auxiliaryFormMsg" class="msg" role="status" aria-live="polite"></p>
           </form>
 
           <!-- Search bar for Auxiliary Staff -->
@@ -648,7 +642,7 @@
             <div class="teacher-action-row">
               <button class="reg-btn reg-btn-blue" type="submit" id="aySubmitBtn">Create Year</button>
             </div>
-            <p id="ayFormMsg" class="msg"></p>
+            <p id="ayFormMsg" class="msg" role="status" aria-live="polite"></p>
           </form>
 
           <div class="reg-action-bar" style="margin-top: 16px;">
@@ -695,87 +689,108 @@
       <section class="tab-panel" id="tab-finance">
         <div class="card">
           <h3>Finance</h3>
-          <p class="muted">Manage pupil charges, partial payments, receipts and outstanding balances in CFA francs (XAF).</p>
-          <p>The practice workspace uses fictional records and has separate administrator and bursar / cashier access.</p>
-          <a href="https://localhost:2030/#finance">Open financial management practice</a>
+          <p class="muted">Manage student charges, partial payments, receipts and outstanding balances in CFA francs (XAF).</p>
+          <p>Administrators can charge classes, record payments, reverse mistaken entries and cancel charges. Staff with the bursar duty (Personnel → Duties and sign-in) can view everything and record payments.</p>
+          <p>Fee amounts set on each class (Registration → Classes) appear as ready-made fees when you charge a class.</p>
+          <p><a class="btn" href="/finance">Open financial management</a> <a class="btn btn-secondary" href="/finance/collections">Collection report</a> <a class="btn btn-secondary" href="/finance/statements">Student statements</a></p>
         </div>
       </section>
 
       <!-- ===== EVALUATION TAB ===== -->
       <section class="tab-panel" id="tab-evaluation">
-        <div class="reg-subtabs">
-          <button class="reg-subtab active" data-sub="marks">Marks Entry</button>
-          <button class="reg-subtab" data-sub="course-review">Course Review</button>
-          <button class="reg-subtab" data-sub="report-cards">Report Cards</button>
+        <div class="reg-subtabs" role="tablist" aria-label="Evaluation">
+          <button class="reg-subtab active" role="tab" data-sub="marks" aria-controls="sub-marks" aria-selected="true">Marks entry</button>
+          <button class="reg-subtab" role="tab" data-sub="course-review" aria-controls="sub-course-review" aria-selected="false" tabindex="-1">Course review</button>
+          <button class="reg-subtab" role="tab" data-sub="report-cards" aria-controls="sub-report-cards" aria-selected="false" tabindex="-1">Report cards</button>
+          <button class="reg-subtab" role="tab" data-sub="subject-results" aria-controls="sub-subject-results" aria-selected="false" tabindex="-1">Subject results</button>
         </div>
 
         <!-- ===== MARKS ENTRY SUB-TAB ===== -->
-        <div class="reg-subpanel active" id="sub-marks">
+        <div class="reg-subpanel active" id="sub-marks" role="tabpanel"><% if (typeof canonicalAcademicLinksEnabled !== 'undefined' && canonicalAcademicLinksEnabled) { %><div class="card"><h3>Enter and review marks</h3><p>This task is available in your school course workspace.</p><% if (wsBase) { %><a class="btn" href="<%= wsBase %>/courses">Open school courses</a><% } %></div><% } %>
+<div<% if (typeof canonicalAcademicLinksEnabled !== 'undefined' && canonicalAcademicLinksEnabled) { %> hidden inert<% } %>>
           <div class="reg-header-bar">Marks Entry</div>
-          <form id="marksForm" style="max-width:900px">
-            <div class="reg-form-split">
-              <div>
-                <div class="reg-section-divider" style="margin-top:0">Selection</div>
-                <div class="reg-row-3">
-                  <label>Academic Year <select id="mkYear"><option value="">-- select --</option></select></label>
-                  <label>Class <select id="mkClass"><option value="">-- select --</option></select></label>
-                  <label>Subject <select id="mkSubject"><option value="">-- select --</option></select></label>
-                </div>
-                <div class="reg-row-3">
-                  <label>Term
-                    <select id="mkTerm">
-                      <option value="">-- select --</option>
-                      <option>First</option>
-                      <option>Second</option>
-                      <option>Third</option>
-                    </select>
-                  </label>
-                  <label>Sequence
-                    <select id="mkSeq">
-                      <option value="1">Sequence 1</option>
-                      <option value="2">Sequence 2</option>
-                    </select>
-                  </label>
-                  <label>Max Score <input id="mkMaxScore" type="number" value="50" /></label>
-                </div>
+          <form class="mk-filter" id="marksForm" novalidate>
+            <div class="mk-filter-head">
+              <h2>Select a mark sheet</h2>
+              <p>Choose the year, class, subject and term, then open the sheet.</p>
+            </div>
+            <div class="mk-filter-row">
+              <div class="mk-field" data-field="year">
+                <label for="mkYear"><span class="mk-step" aria-hidden="true">1</span>Academic Year</label>
+                <div class="mk-select"><select id="mkYear" required><option value="">Loading…</option></select></div>
+                <span class="mk-hint"></span>
               </div>
-              <div>
-                <div class="reg-section-divider" style="margin-top:0">Actions</div>
-                <div class="teacher-action-row" style="margin-top:8px">
-                  <button type="button" class="reg-btn reg-btn-blue" id="mkLoadBtn">Load Students</button>
-                </div>
-                <div class="teacher-action-row" style="margin-top:8px">
-                  <button type="button" class="reg-btn reg-btn-green" id="mkSaveBtn" disabled>Save Sequence</button>
-                </div>
-                <div class="teacher-action-row" style="margin-top:8px">
-                  <button type="button" class="reg-btn reg-btn-gray" id="mkExportBtn">Export CSV</button>
-                  <button type="button" class="reg-btn reg-btn-blue" id="mkPrintBtn">Print</button>
-                </div>
+              <div class="mk-field" data-field="class">
+                <label for="mkClass"><span class="mk-step" aria-hidden="true">2</span>Class</label>
+                <div class="mk-select"><select id="mkClass" required><option value="">Loading…</option></select></div>
+                <span class="mk-hint"></span>
+              </div>
+              <div class="mk-field" data-field="subject">
+                <label for="mkSubject"><span class="mk-step" aria-hidden="true">3</span>Subject</label>
+                <div class="mk-select"><select id="mkSubject" required disabled><option value="">Choose a class first</option></select></div>
+                <span class="mk-hint"></span>
+              </div>
+              <div class="mk-field" data-field="term">
+                <label for="mkTerm"><span class="mk-step" aria-hidden="true">4</span>Term</label>
+                <div class="mk-select"><select id="mkTerm" required><option value="">Select a term</option><option value="First">First Term (Seq. 1 &amp; 2)</option><option value="Second">Second Term (Seq. 3 &amp; 4)</option><option value="Third">Third Term (Seq. 5 &amp; 6)</option></select></div>
+                <span class="mk-hint"></span>
+              </div>
+              <div class="mk-actions">
+                <button type="submit" class="mk-btn" id="mkLoadBtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg> Open mark sheet</button>
+                <button type="button" class="mk-reset" id="mkResetBtn">Clear filters</button>
               </div>
             </div>
+            <div class="mk-summary" id="mkSummary" aria-live="polite"></div>
           </form>
-          <p id="mkMsg" class="msg"></p>
-          <div class="reg-table-wrap" id="marksTableWrap" style="display:none">
-            <div class="reg-table-scroll">
-              <table class="marks-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Student</th>
-                    <th>Matricule</th>
-                    <th>Score</th>
-                    <th>Max</th>
-                  </tr>
-                </thead>
-                <tbody id="marksTableBody"></tbody>
-              </table>
-            </div>
-          </div>
+          <p id="mkMsg" class="msg" role="status" aria-live="polite"></p>
+          <div id="mkSheet"></div>
+        </div>
         </div>
 
         <!-- ===== COURSE REVIEW SUB-TAB ===== -->
-        <div class="reg-subpanel" id="sub-course-review">
+        <div class="reg-subpanel" id="sub-course-review" role="tabpanel"><% if (typeof canonicalAcademicLinksEnabled !== 'undefined' && canonicalAcademicLinksEnabled) { %><div class="card"><h3>Review courses and enrolments</h3><p>This task is available in your school course workspace.</p><% if (wsBase) { %><a class="btn" href="<%= wsBase %>/courses">Open school courses</a><% } %></div><% } %>
+<div<% if (typeof canonicalAcademicLinksEnabled !== 'undefined' && canonicalAcademicLinksEnabled) { %> hidden inert<% } %>>
           <div class="reg-header-bar">Course Review</div>
+          <div class="cr-views" role="tablist" aria-label="Course review view">
+            <button type="button" role="tab" class="cr-view-btn" id="crViewAll" aria-selected="true" aria-controls="crOverview">All courses</button>
+            <button type="button" role="tab" class="cr-view-btn" id="crViewOne" aria-selected="false" aria-controls="crOne" tabindex="-1">One course</button>
+          </div>
+
+          <section id="crOverview" class="cr-overview" role="tabpanel" aria-labelledby="crViewAll">
+            <div class="mk-filter cr-filter">
+              <div class="mk-filter-head">
+                <h2>Courses, enrolments and marks</h2>
+                <p>Every subject taught in every class, with how many students are enrolled and how many marks are in.</p>
+              </div>
+              <div class="cr-filter-row">
+                <div class="mk-field"><label for="crOvYear">Academic Year</label><div class="mk-select"><select id="crOvYear"><option value="">Loading…</option></select></div></div>
+                <div class="mk-field"><label for="crOvTerm">Term</label><div class="mk-select"><select id="crOvTerm">
+                  <option value="First">First Term (Seq. 1 &amp; 2)</option><option value="Second">Second Term (Seq. 3 &amp; 4)</option><option value="Third">Third Term (Seq. 5 &amp; 6)</option>
+                </select></div></div>
+                <div class="mk-field"><label for="crOvSection">Section</label><div class="mk-select"><select id="crOvSection">
+                  <option value="">Both sections</option><option value="Anglophone">Anglophone</option><option value="Francophone">Francophone</option>
+                </select></div></div>
+                <div class="mk-field cr-search"><label for="crOvSearch">Find a class, subject or teacher</label><input type="search" id="crOvSearch" placeholder="e.g. Form 2, Physics"></div>
+                <label class="cr-attention"><input type="checkbox" id="crOvAttention"> Only courses that need attention</label>
+              </div>
+            </div>
+            <dl class="cr-stats" id="crOvStats" aria-live="polite"></dl>
+            <div class="cr-bulk" id="crOvBulk" hidden>
+              <span id="crOvBulkText"></span>
+              <button type="button" class="mk-btn" id="crOvEnrolAll">Enrol all missing students</button>
+            </div>
+            <p id="crOvMsg" class="msg" role="status" aria-live="polite"></p>
+            <div class="cr-table-wrap"><table class="cr-table" id="crOvTable">
+              <thead><tr>
+                <th scope="col">Subject</th><th scope="col">Teacher</th><th scope="col">Enrolled</th>
+                <th scope="col" id="crOvSeq1Head">Sequence 1 marks</th><th scope="col" id="crOvSeq2Head">Sequence 2 marks</th>
+                <th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th>
+              </tr></thead>
+              <tbody id="crOvBody"><tr><td colspan="7" class="cr-empty">Loading courses…</td></tr></tbody>
+            </table></div>
+          </section>
+
+          <section id="crOne" role="tabpanel" aria-labelledby="crViewOne" hidden>
           <form id="courseReviewForm" style="max-width:900px">
             <div class="reg-row-3">
               <label>Class <select id="crClass"><option value="">-- select --</option></select></label>
@@ -783,7 +798,7 @@
               <label>Academic Year <select id="crYear"><option value="">-- select --</option></select></label>
             </div>
           </form>
-          <p id="crMsg" class="msg"></p>
+          <p id="crMsg" class="msg" role="status" aria-live="polite"></p>
           <div class="reg-form-split" id="crSplit" style="margin-top:12px;display:none">
             <div>
               <div class="reg-section-divider" style="margin-top:0">All Class Students</div>
@@ -791,7 +806,7 @@
               <div class="reg-table-wrap">
                 <div class="reg-table-scroll" style="max-height:400px">
                   <table class="reg-table">
-                    <thead><tr><th>Name</th><th>Matricule</th><th>Sex</th></tr></thead>
+                    <thead><tr><th><span class="sr-only">Select</span></th><th>Name</th><th>Matricule</th><th>Sex</th></tr></thead>
                     <tbody id="crUnenrolledBody"></tbody>
                   </table>
                 </div>
@@ -803,7 +818,7 @@
               <div class="reg-table-wrap">
                 <div class="reg-table-scroll" style="max-height:400px">
                   <table class="reg-table">
-                    <thead><tr><th>Name</th><th>Matricule</th><th>Sex</th></tr></thead>
+                    <thead><tr><th><span class="sr-only">Select</span></th><th>Name</th><th>Matricule</th><th>Sex</th></tr></thead>
                     <tbody id="crEnrolledBody"></tbody>
                   </table>
                 </div>
@@ -821,9 +836,44 @@
               <button type="button" class="reg-btn reg-btn-gray" id="crUnenrollAllBtn">Unenroll All</button>
             </div>
           </div>
+          </section>
+        </div>
         </div>
 
         <!-- ===== REPORT CARDS SUB-TAB ===== -->
+        <!-- ===== SUBJECT RESULTS SUB-TAB: every subject across the school ===== -->
+        <div class="reg-subpanel" id="sub-subject-results">
+          <div class="reg-header-bar">Subject results</div>
+          <div class="tp-card tp-pad sr-controls">
+            <div class="hod-head">
+              <div>
+                <h2>Results of every subject</h2>
+                <p class="muted">Sat, passed and % passed for all students, girls and boys, by subject. Open a subject for its class-by-class report.</p>
+              </div>
+              <div class="hod-actions">
+                <button type="button" class="btn btn-secondary" id="srCsv" disabled>Download CSV</button>
+                <button type="button" class="btn" data-print id="srPrint" disabled>Print / save as PDF</button>
+              </div>
+            </div>
+            <form class="hod-filters sr-filters" id="srForm">
+              <label>Academic year<select id="srYear"><option value="">Loading…</option></select></label>
+              <label>Period<select id="srTerm">
+                <option value="First">First term (Seq. 1 &amp; 2)</option><option value="Second">Second term (Seq. 3 &amp; 4)</option>
+                <option value="Third">Third term (Seq. 5 &amp; 6)</option><option value="">Whole year (Seq. 1–6)</option>
+              </select></label>
+              <label>Section<select id="srSection"><option value="">Whole school</option><option value="Anglophone">Anglophone</option><option value="Francophone">Francophone</option></select></label>
+              <button type="submit" class="btn">Show results</button>
+            </form>
+          </div>
+          <div class="hod-print-head sr-print-head" aria-hidden="true">
+            <div class="hod-print-school">LYCÉE BATOURI</div>
+            <h1 id="srPrintTitle">Subject results</h1>
+            <p id="srPrintMeta"></p>
+          </div>
+          <div id="srReport"><div class="tp-card tp-pad"><p class="muted">Choose the year, period and section, then show the results.</p></div></div>
+          <div id="srDetail"></div>
+        </div>
+
         <div class="reg-subpanel" id="sub-report-cards">
           <div class="reg-header-bar">Report Cards</div>
           <form id="reportCardForm" style="max-width:700px">
@@ -837,11 +887,28 @@
               </label>
               <label>Academic Year <select id="rcYear"><option value="">-- select --</option></select></label>
             </div>
+            <div class="reg-row-3">
+              <label>Bulletins to print
+                <select id="rcStudent" disabled><option value="">Whole class (all students)</option></select>
+              </label>
+              <label>Template
+                <select id="rcTemplate">
+                  <option value="">School default (Bulletin settings)</option>
+                  <option value="classic">Classic bilingual (English | French)</option>
+                  <option value="anglophone">MINESEC – Anglophone (English)</option>
+                  <option value="francophone">MINESEC – Francophone (French)</option>
+                  <option value="technical">MINESEC – Technical (bilingual)</option>
+                  <option value="auto">Automatic: English for Anglophone classes, French for Francophone classes</option>
+                </select>
+              </label>
+            </div>
             <div class="teacher-action-row" style="margin-top:8px">
               <button type="button" class="reg-btn reg-btn-blue" id="rcGenerateBtn">Generate Report Card</button>
+              <button type="button" class="reg-btn reg-btn-blue" id="rcBulletinBtn" title="One A4 report card per student">Print class bulletins (A4)</button>
+              <button type="button" class="reg-btn reg-btn-gray" id="rcSettingsBtn">Bulletin settings</button>
             </div>
           </form>
-          <p id="rcMsg" class="msg"></p>
+          <p id="rcMsg" class="msg" role="status" aria-live="polite"></p>
           <div id="reportCardOutput" style="display:none">
             <div class="reg-action-bar">
               <div class="reg-search-group">
@@ -864,21 +931,108 @@
             <div class="reg-section-divider" style="margin-top:16px">Key Performance Indicators</div>
             <div id="rcKPIs" class="reg-row-3" style="margin-top:8px"></div>
           </div>
+          <%- include('partials/bulletin-settings') %>
         </div>
       </section>
 
       <!-- ===== PERSONNEL TAB ===== -->
       <section class="tab-panel" id="tab-personnel">
+        <div class="reg-subtabs" role="tablist" aria-label="Personnel">
+          <button class="reg-subtab active" role="tab" data-sub="staff" aria-controls="sub-staff" aria-selected="true">Staff management</button>
+          <button class="reg-subtab" role="tab" data-sub="duties" aria-controls="sub-duties" aria-selected="false" tabindex="-1">Duties and assignment</button>
+          <button class="reg-subtab" role="tab" data-sub="aux-signin" aria-controls="sub-aux-signin" aria-selected="false" tabindex="-1">Auxiliary staff sign-in</button>
+        </div>
+
+        <!-- ===== STAFF MANAGEMENT SUB-TAB ===== -->
+        <div class="reg-subpanel active" id="sub-staff">
         <div class="card">
           <div class="page-head">
             <h3>Staff Management</h3>
           </div>
+          <form class="mk-filter pf-filter" id="personnelFilter" role="search" aria-label="Filter personnel">
+            <div class="pf-row">
+              <div class="mk-field pf-name"><label for="pfName">Name</label><input type="search" id="pfName" placeholder="Name, email or phone" autocomplete="off"></div>
+              <div class="mk-field"><label for="pfSection">Section</label><div class="mk-select"><select id="pfSection">
+                <option value="">All sections</option><option value="Anglophone">Anglophone</option><option value="Francophone">Francophone</option>
+              </select></div></div>
+              <div class="mk-field"><label for="pfType">Type</label><div class="mk-select"><select id="pfType"><option value="">All types</option></select></div></div>
+              <div class="mk-field"><label for="pfStatus">Status</label><div class="mk-select"><select id="pfStatus">
+                <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option><option value="withdrawn">Withdrawn</option>
+              </select></div></div>
+              <button type="reset" class="mk-reset pf-reset" id="pfReset">Clear filters</button>
+            </div>
+            <p class="pf-count" id="pfCount" aria-live="polite"></p>
+          </form>
+          <div class="table-wrap">
           <table>
             <thead>
               <tr><th>ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Section</th><th>Type</th><th>Status</th><th>Action</th></tr>
             </thead>
             <tbody id="personnelRows"><tr><td colspan="8" class="muted">Loading&hellip;</td></tr></tbody>
           </table>
+          </div>
+        </div>
+        </div>
+
+        <!-- ===== DUTIES AND ASSIGNMENT SUB-TAB ===== -->
+        <div class="reg-subpanel" id="sub-duties">
+          <div class="card" id="dutiesCard">
+            <div class="page-head">
+              <div>
+                <h3>Duties and assignment</h3>
+                <p class="muted">Give a teacher or auxiliary staff member a school duty. Duties decide who can use finance, library, laboratory and attendance tools as each is switched on.</p>
+              </div>
+            </div>
+          <form id="dutyForm" class="assign-form">
+            <label>Staff member
+              <select id="dutyStaff" required><option value="">Loading&hellip;</option></select>
+            </label>
+            <label>Duty
+              <select id="dutyName" required><option value="">Choose a duty</option></select>
+            </label>
+            <button type="submit" class="btn">Grant duty</button>
+            <fieldset class="duty-classes duty-dept" id="dutyDept" hidden>
+              <legend>Department this head of department leads</legend>
+              <p class="muted">They see the results of this subject in every class of the section, and prepare the department report.</p>
+              <div class="duty-dept-row">
+                <label>Subject<select id="dutyDeptSubject"><option value="">Choose a subject</option></select></label>
+                <label>Section<select id="dutyDeptSection"><option value="Anglophone">Anglophone</option><option value="Francophone">Francophone</option><option value="">Both sections</option></select></label>
+              </div>
+            </fieldset>
+            <fieldset class="duty-classes" id="dutyClasses" hidden>
+              <legend>Classes this discipline master looks after</legend>
+              <p class="muted">They see and justify the absences every teacher marks in these classes. Leave all unticked for the whole school.</p>
+              <div class="duty-class-list" id="dutyClassList"></div>
+            </fieldset>
+          </form>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Duty</th><th>Staff member</th><th>Email</th><th>Classes</th><th>Since</th><th><span class="sr-only">Actions</span></th></tr></thead>
+              <tbody id="dutyRows"><tr><td colspan="6" class="muted">Loading&hellip;</td></tr></tbody>
+            </table>
+          </div>
+          </div>
+        </div>
+
+        <!-- ===== AUXILIARY STAFF SIGN-IN SUB-TAB ===== -->
+        <div class="reg-subpanel" id="sub-aux-signin">
+          <div class="card">
+            <div class="page-head">
+              <div>
+                <h3>Auxiliary staff sign-in</h3>
+              </div>
+            </div>
+          <p class="muted">Auxiliary staff sign in with their email under "Non-teaching staff"; teachers with a duty keep signing in as Teacher. Their status must be Active. Passwords are 12 characters or more; share them in person.</p>
+          <form id="auxPasswordForm" class="assign-form" autocomplete="off">
+            <label>Auxiliary staff member
+              <select id="auxPasswordStaff" required><option value="">Loading&hellip;</option></select>
+            </label>
+            <label>New password
+              <input id="auxPasswordValue" type="password" minlength="12" maxlength="72" required autocomplete="new-password" />
+            </label>
+            <button type="submit" class="btn btn-secondary">Set password</button>
+          </form>
+          </div>
         </div>
       </section>
     </div>
@@ -886,12 +1040,24 @@
 
   <% if (typeof canonicalPersonnelEnabled !== 'undefined' && canonicalPersonnelEnabled) { %><script src="/js/legacy-personnel-handoff.js"></script><% } %>
   <script src="/js/app.js"></script>
+  <script src="/js/toast.js"></script>
+  <script src="/js/school-identity.js"></script>
+  <script src="/js/i18n-fr-app.js"></script>
+  <script src="/js/i18n.js"></script>
+  <script src="/js/notify-bell.js"></script>
+  <script src="/js/admin-announcements.js"></script>
+  <script src="/js/backup-reminder.js"></script>
   <script src="/js/admin-layout.js?v=<%= Date.now() %>"></script>
   <script src="/js/admin-core.js?v=<%= Date.now() %>"></script>
   <script src="/js/admin-students.js?v=<%= Date.now() %>"></script>
   <script src="/js/admin-teachers.js?v=<%= Date.now() %>"></script>
   <script src="/js/admin-registration.js?v=<%= Date.now() %>"></script>
+  <script src="/js/mark-sheet.js?v=<%= Date.now() %>"></script>
   <script src="/js/admin-evaluation.js?v=<%= Date.now() %>"></script>
+  <script src="/js/bulletin-settings.js?v=<%= Date.now() %>"></script>
+  <script src="/js/admin-duties.js?v=<%= Date.now() %>"></script>
+  <script src="/js/department-view.js?v=<%= Date.now() %>"></script>
+  <script src="/js/admin-subject-results.js?v=<%= Date.now() %>"></script>
   <script src="/js/location-picker.js"></script>
 </body>
 </html>
