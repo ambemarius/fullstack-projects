@@ -18,3 +18,5 @@ test-results/private/
 # Private uploads (served via authenticated /files route)
 uploads/
 uploads-pg/
+# School data exports (personal data: never commit)
+exports/
