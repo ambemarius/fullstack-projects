@@ -105,7 +105,7 @@ test('values: both drivers produce the same exported text', () => {
 
 test('CSV: UTF-8 mark, quoting, and formulas neutralised for spreadsheet programs', () => {
     const text = csv(['Name', 'Note', 'Score'], [['Ngo, Ada', '=1+1', -3], ['Say "hi"', 'line 1\nline 2', null], ['@cmd', '+237 677', 0]]);
-    assert.ok(text.startsWith('﻿'));
+    assert.ok(text.startsWith('\uFEFF'));
     assert.equal(text.slice(1), 'Name,Note,Score\r\n"Ngo, Ada",\'=1+1,-3\r\n"Say ""hi""","line 1\nline 2",\r\n\'@cmd,\'+237 677,0\r\n');
 });
 

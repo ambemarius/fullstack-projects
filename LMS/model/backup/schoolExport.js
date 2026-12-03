@@ -2,6 +2,7 @@
 // Runs on SQL Server and PostgreSQL. What goes in is decided by model/backup/exportCatalog.js.
 //
 //   KodoSchool_<CODE>_<date>.zip
+//   ├── START HERE.html            the whole school readable in any browser, offline (model/backup/offlineViewer.js)
 //   ├── README.txt                 what each part is (English and French)
 //   ├── spreadsheets/<CODE>_school_data.xlsx   one sheet per area, for people (opens in any Excel language)
 //   ├── spreadsheets/*.csv         the same sheets as CSV (UTF-8), for other programs
@@ -21,6 +22,7 @@ const { runWithSchool, runWithoutSchool } = require('../../utils/tenant');
 const { createZipWriter } = require('../../utils/zipWriter');
 const { buildWorkbook } = require('../../utils/xlsxWriter');
 const catalog = require('./exportCatalog');
+const { buildViewer } = require('./offlineViewer');
 
 const FORMAT = 'kodoschool-school-export';
 const FORMAT_VERSION = 1;
@@ -73,7 +75,7 @@ function csvCell(value) {
     if (typeof value === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`; // a spreadsheet must not run it as a formula
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-const csv = (header, rows) => '﻿' + [header, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+const csv = (header, rows) => '\uFEFF' + [header, ...rows].map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 
 function timeFormatter(timeZone) {
     let zone = 'Africa/Douala';
@@ -187,8 +189,12 @@ This archive holds all of your school's data in KodoSchool on the date above. Ke
 (an external drive, a second computer, your own cloud storage). It contains personal data about pupils,
 parents and staff: store it as carefully as your paper registers.
 
-You do not need KodoSchool to read it:
+You do not need KodoSchool to read it. First extract the whole ZIP file (right-click, "Extract All";
+for a password-protected file use 7-Zip), then:
 
+  START HERE.html
+      Open it with any web browser (Chrome, Edge, Firefox). Find a pupil and see their marks, absences,
+      fees and photo; browse and print every list. Works without internet. English and French.
   spreadsheets/${school.code}_school_data.xlsx
       Open with Excel, LibreOffice Calc or Google Sheets. One sheet per area:
       ${sheets.join(', ')}.
@@ -214,8 +220,12 @@ Conservez-la en lieu sûr (disque externe, second ordinateur, votre propre stock
 contient des données personnelles sur les élèves, les parents et le personnel : protégez-la comme vos
 registres papier.
 
-KodoSchool n'est pas nécessaire pour la lire :
+KodoSchool n'est pas nécessaire pour la lire. Extrayez d'abord tout le fichier ZIP (clic droit,
+« Extraire tout » ; pour un fichier protégé par mot de passe, utilisez 7-Zip), puis :
 
+  START HERE.html
+      À ouvrir avec un navigateur (Chrome, Edge, Firefox). Recherchez un élève et voyez ses notes,
+      absences, frais et sa photo ; consultez et imprimez toutes les listes. Sans internet. En français et en anglais.
   spreadsheets/${school.code}_school_data.xlsx
       À ouvrir avec Excel, LibreOffice Calc ou Google Sheets. Une feuille par domaine
       (élèves, personnel, parents, classes, matières, notes, absences, frais, bibliothèque, laboratoire...).
@@ -340,6 +350,18 @@ async function exportSchool({ schoolId, output, uploadDir, password = null, now 
         await add(`spreadsheets/${school.code}_school_data.xlsx`, await buildWorkbook(sheets));
         for (const s of sheets) await add(`spreadsheets/${s.file}`, csv(s.header, s.rows));
     }
+
+    // The offline viewer: the same sheets, built into one page; photos only when the file is in the archive.
+    const included = new Set(entries.map(e => e.path));
+    const photos = {};
+    for (const st of rows.students || []) {
+        const name = st.photo ? `files/${path.basename(String(st.photo).replace(/\\/g, '/'))}` : null;
+        if (name && included.has(name)) photos[st.matricule] = name;
+    }
+    await add('START HERE.html', buildViewer({
+        school: { name: school.name, code: school.code, educationSystem: school.education_system ?? null, timeZone: zone },
+        generatedAtLocal: when(generatedAt), sheets, photos,
+    }));
 
     await add('README.txt', README({ school, generatedAt, zone, sheets: sheets.map(s => s.name), consistent, missingFiles }).replace(/\n/g, '\r\n'));
 

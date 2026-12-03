@@ -12,7 +12,7 @@ const MAX_CELL = 32767;
 // XML 1.0 refuses most control characters; they are removed rather than producing a file Excel will not open.
 function xml(text) {
     return String(text)
-        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
