@@ -37,14 +37,14 @@ function fakeTransactions(answer) {
 test('bursars run fee collection: record payments, charge, reverse and cancel; teachers without the duty get nothing', async () => {
     const { log, beginTransaction } = fakeTransactions(statement => {
         if (statement.includes('UPDLOCK')) return { recordset: [{ id: 10 }] };
-        if (statement.includes('INSERT dbo.finance_payments')) return { recordset: [{ id: 77 }] };
-        if (statement.includes('FROM dbo.finance_charges c')) return { recordset: [openCharge] };
+        if (statement.includes('INSERT INTO finance_payments')) return { recordset: [{ id: 77 }] };
+        if (statement.includes('FROM finance_charges c')) return { recordset: [openCharge] };
         return { recordset: [], recordsets: [[], [], [], []] };
     });
     const service = createFinanceService({ beginTransaction });
     const pay = { action: 'pay', charge: '10', amount: '20000', paidOn: '2026-01-15', method: 'cash', operation: crypto.randomUUID() };
     assert.deepEqual(await service.save(bursar, pay), { id: 10, paymentId: 77 });
-    const insert = log[0].statements.find(s => s.statement.includes('INSERT dbo.finance_payments'));
+    const insert = log[0].statements.find(s => s.statement.includes('INSERT INTO finance_payments'));
     assert.deepEqual([insert.params.actor_type, insert.params.actor, insert.params.school], ['auxiliary', 5, 1]);
 
     // The bursar is in charge of fees: charging and corrections are allowed (the permission check passes;
@@ -65,7 +65,7 @@ test('bursars run fee collection: record payments, charge, reverse and cancel; t
 test('payments are refused above the balance, in the future, or without a reference for non-cash methods', async () => {
     const { log, beginTransaction } = fakeTransactions(statement => {
         if (statement.includes('UPDLOCK')) return { recordset: [{ id: 10 }] };
-        if (statement.includes('FROM dbo.finance_charges c')) return { recordset: [openCharge] };
+        if (statement.includes('FROM finance_charges c')) return { recordset: [openCharge] };
         throw new Error('unexpected ' + statement);
     });
     const service = createFinanceService({ beginTransaction });
@@ -80,9 +80,9 @@ test('payments are refused above the balance, in the future, or without a refere
 test('batch reviews belong to the person who prepared them', async () => {
     const students = [{ id: 4, firstName: 'A', lastName: 'Student', matricule: 'LB-1', existing: 0 }];
     const { beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('FROM dbo.academic_years')) return { recordset: [{ id: 5, name: '2026/2027', fromYear: 2026, toYear: 2027 }] };
-        if (statement.includes('FROM dbo.students p')) return { recordset: students };
-        if (statement.includes('INSERT dbo.finance_charges')) return { recordset: [{ id: 900 }] };
+        if (statement.includes('FROM academic_years')) return { recordset: [{ id: 5, name: '2026/2027', fromYear: 2026, toYear: 2027 }] };
+        if (statement.includes('FROM students p')) return { recordset: students };
+        if (statement.includes('INSERT INTO finance_charges')) return { recordset: [{ id: 900 }] };
         throw new Error('unexpected ' + statement);
     });
     const service = createFinanceService({ beginTransaction });
@@ -155,9 +155,9 @@ test('outstanding balances: whole school class by class and one class student by
         { id: 4, name: 'Dee Nothing', matricule: 'M4', classId: 8, parentName: null, parentPhone: null, charges: 0, charged: '0', paid: '0', balance: '0', overdue: '0', lastPaid: null },
     ];
     const { beginTransaction } = fakeTransactions((statement, params) => {
-        if (statement.includes('FROM dbo.schools')) return { recordset: [{ id: 1, name: 'School' }] };
-        if (statement.includes('FROM dbo.academic_years')) return { recordset: [{ id: 5, name: '2026/2027', isCurrent: true }, { id: 3, name: '2025/2026', isCurrent: false }] };
-        if (statement.includes('FROM dbo.classes')) return { recordset: [{ id: 7, section: 'Anglophone', name: 'Form1', stream: 'Normal' }, { id: 8, section: 'Anglophone', name: 'Form2', stream: 'Bilingual' }] };
+        if (statement.includes('FROM schools')) return { recordset: [{ id: 1, name: 'School' }] };
+        if (statement.includes('FROM academic_years')) return { recordset: [{ id: 5, name: '2026/2027', isCurrent: true }, { id: 3, name: '2025/2026', isCurrent: false }] };
+        if (statement.includes('FROM classes')) return { recordset: [{ id: 7, section: 'Anglophone', name: 'Form1', stream: 'Normal' }, { id: 8, section: 'Anglophone', name: 'Form2', stream: 'Bilingual' }] };
         if (statement.includes('WITH ch AS')) { assert.equal(params.year, 5, 'defaults to the current year'); return { recordset: rows }; }
         throw new Error('unexpected ' + statement.slice(0, 60));
     });
@@ -247,8 +247,8 @@ test('record payment: one amount applied across a student\'s fees in one transac
     let nextPayment = 500;
     const { log, beginTransaction } = fakeTransactions((statement, params) => {
         if (statement.includes('UPDLOCK')) return { recordset: charges[params.charge] ? [{ id: params.charge }] : [] };
-        if (statement.includes('FROM dbo.finance_charges c')) return { recordset: [charges[params.charge]] };
-        if (statement.includes('INSERT dbo.finance_payments')) return { recordset: [{ id: nextPayment++ }] };
+        if (statement.includes('FROM finance_charges c')) return { recordset: [charges[params.charge]] };
+        if (statement.includes('INSERT INTO finance_payments')) return { recordset: [{ id: nextPayment++ }] };
         throw new Error('unexpected ' + statement.slice(0, 60));
     });
     const service = createFinanceService({ beginTransaction });
@@ -257,7 +257,7 @@ test('record payment: one amount applied across a student\'s fees in one transac
 
     const saved = await service.recordPayment(bursar, { ...base, lines: [{ charge: '10', amount: '100000' }, { charge: '11', amount: '5000' }, { charge: '12', amount: '' }] });
     assert.deepEqual(saved, { student: 4, paymentIds: [500, 501] }, 'empty lines are skipped');
-    const inserts = log.at(-1).statements.filter(s => s.statement.includes('INSERT dbo.finance_payments'));
+    const inserts = log.at(-1).statements.filter(s => s.statement.includes('INSERT INTO finance_payments'));
     assert.deepEqual(inserts.map(i => [i.params.charge, i.params.amount, i.params.actor_type, i.params.method]), [[10, '100000', 'auxiliary', 'cash'], [11, '5000', 'auxiliary', 'cash']]);
     assert.notEqual(inserts[0].params.op, inserts[1].params.op, 'each line has its own operation id');
     assert.match(inserts[0].params.op, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
