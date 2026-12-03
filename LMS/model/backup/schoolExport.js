@@ -154,16 +154,29 @@ async function* readRows(table, target, where, params) {
 }
 
 // A consistent read of the school's tables when the engine allows it.
+// SQL Server only allows SNAPSHOT when the database has ALLOW_SNAPSHOT_ISOLATION ON: ask first instead of trying,
+// because a refused SNAPSHOT transaction fails every statement on its connection (error 3952).
+async function snapshotAllowed() {
+    if (engine === 'postgres') return true;
+    try {
+        const row = (await query('SELECT snapshot_isolation_state AS state FROM sys.databases WHERE database_id = DB_ID()')).recordset[0]; // portable-sql: ignore (SQL Server branch)
+        return Boolean(row && Number(row.state) === 1);
+    } catch {
+        return false;
+    }
+}
+
 async function openSnapshot() {
+    const none = { target: pool, consistent: false, close: async () => {} };
+    if (!await snapshotAllowed()) return none;
     const tx = pool.transaction();
     try {
         await tx.begin(engine === 'postgres' ? sql.ISOLATION_LEVEL.REPEATABLE_READ : sql.ISOLATION_LEVEL.SNAPSHOT);
-        // A table read: SQL Server reports a database without snapshot isolation on the first data access.
         await query('SELECT COUNT(*) AS n FROM schools', {}, tx);
         return { target: tx, consistent: true, close: () => tx.commit() };
     } catch {
         await tx.rollback().catch(() => {});
-        return { target: pool, consistent: false, close: async () => {} };
+        return none;
     }
 }
 

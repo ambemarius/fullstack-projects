@@ -49,13 +49,18 @@ function schoolContextPrefix() {
     const id = optionalSchoolId();
     return `EXEC sys.sp_set_session_context @key = N'school_id', @value = ${id === null ? 'NULL' : Number(id)};\n`;
 }
-function withSchoolContext(command) {
-    return typeof command === 'string' && !OWN_BATCH.test(command) ? schoolContextPrefix() + command : command;
+// Outside a transaction, a query also resets the isolation level. The driver leaves a pooled connection at the level
+// of its last transaction (SERIALIZABLE, SNAPSHOT, ...), so a later plain query could otherwise run at that level,
+// or fail outright after a refused SNAPSHOT transaction (error 3952). Transactions set their own level.
+const RESET_ISOLATION = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED;' + String.fromCharCode(10);
+function withSchoolContext(command, inTransaction = false) {
+    if (typeof command !== 'string' || OWN_BATCH.test(command)) return command;
+    return (inTransaction ? '' : RESET_ISOLATION) + schoolContextPrefix() + command;
 }
 if (engine === 'mssql' && !sql.Request.prototype.kodoSchoolContext) {
     const originalQuery = sql.Request.prototype.query;
     sql.Request.prototype.query = function query(command, ...rest) {
-        return originalQuery.call(this, withSchoolContext(command), ...rest);
+        return originalQuery.call(this, withSchoolContext(command, this.parent instanceof sql.Transaction), ...rest);
     };
     Object.defineProperty(sql.Request.prototype, 'kodoSchoolContext', { value: true });
 }

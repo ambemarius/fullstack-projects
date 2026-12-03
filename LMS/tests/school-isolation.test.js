@@ -44,7 +44,10 @@ test('the tenant context: set for a block of work, required where asked for, nev
 test('every query tells SQL Server the active school, or NULL, so pooled connections never carry one over', () => {
     assert.equal(sql.Request.prototype.kodoSchoolContext, true, 'the mssql request is wrapped once');
     const sent = runWithSchool(42, () => withSchoolContext('SELECT * FROM students'));
-    assert.match(sent, /^EXEC sys\.sp_set_session_context @key = N'school_id', @value = 42;\nSELECT \* FROM students$/);
+    assert.match(sent, /^SET TRANSACTION ISOLATION LEVEL READ COMMITTED;\nEXEC sys\.sp_set_session_context @key = N'school_id', @value = 42;\nSELECT \* FROM students$/,
+        'outside a transaction the isolation level is reset first (a pooled connection keeps the level of its last transaction)');
+    const inTx = runWithSchool(42, () => withSchoolContext('SELECT 1', true));
+    assert.match(inTx, /^EXEC sys\.sp_set_session_context @key = N'school_id', @value = 42;\nSELECT 1$/, 'inside a transaction its own level is kept');
     assert.match(withSchoolContext('SELECT 1'), /@value = NULL;\nSELECT 1$/, 'no school: reset to NULL');
     assert.equal(withSchoolContext('CREATE VIEW v AS SELECT 1'), 'CREATE VIEW v AS SELECT 1', 'statements that must open a batch are untouched');
     assert.equal(withSchoolContext('-- note\nCREATE OR ALTER PROCEDURE p AS SELECT 1'), '-- note\nCREATE OR ALTER PROCEDURE p AS SELECT 1');
