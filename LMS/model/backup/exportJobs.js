@@ -1,21 +1,33 @@
-// School backups requested from the Backups page (routes/backup/backupRouter.js). Runs on SQL Server and PostgreSQL.
+// School backups (routes/backup/backupRouter.js). Runs on SQL Server and PostgreSQL.
 //
+// Exports an administrator asks for on the Backups page:
 //  - Only a school administrator, who types their own password again to start one.
 //  - Optional ZIP password (AES-256): never stored, held in memory only while the archive is written.
-//  - One export waiting or running per school (unique index), and one running at a time on the server, so a big
-//    school cannot slow everyone down; at most DAILY_LIMIT requests per school per day.
-//  - The archive is kept EXPIRY_HOURS, then deleted; the row stays as the record of who exported the data and when,
-//    and every administrator of the school sees that history on the Backups page.
+//  - At most DAILY_LIMIT requests per school per day; the archive is kept EXPIRY_HOURS.
+// Automatic exports (scheduleAutomatic, run every hour by server.js through maintain()):
+//  - 'term': on each end-of-term date the school sets (DD/MM, every year), or within TERM_WINDOW_DAYS after it if
+//    the server was off that day;
+//  - 'monthly': on or after the 1st of each month, when nobody exported the school yet that month (a safety net);
+//  - no password (it cannot be stored); kept AUTO_EXPIRY_DAYS; each occasion at most once per school (unique index
+//    on school_exports.occasion, so a restart or a second server never prepares it twice).
+// For every export: one waiting or running per school (unique index), one running at a time on the server, so a big
+// school cannot slow everyone down. When the archive expires it is deleted; the row stays as the record of who
+// exported the data and when, and every administrator of the school sees that history on the Backups page.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const bcrypt = require('bcrypt');
 const { sql, pool, poolConnect } = require('../../config/database');
+const { upsert } = require('../../config/sqlDialect');
 const { runWithSchool, runWithoutSchool } = require('../../utils/tenant');
 const { exportSchool, archiveName } = require('./schoolExport');
 
 const EXPIRY_HOURS = 24;
+const AUTO_EXPIRY_DAYS = 14;
 const DAILY_LIMIT = 10;
+const TERM_WINDOW_DAYS = 30;
+const DEFAULT_TERM_ENDS = '20/12,31/03,30/06'; // a usual Cameroon school year; each school sets its own dates
+const DEFAULT_ZONE = 'Africa/Douala';
 const ZIP_PASSWORD = /^[\x20-\x7E]{8,128}$/; // printable ASCII: accented letters are read differently by some unzip programs
 
 const fail = (status, message, field) => Object.assign(new Error(message), { statusCode: status, ...(field ? { field } : {}) });
@@ -31,12 +43,78 @@ async function query(statement, params = {}) {
     return r.query(statement);
 }
 
+// ---------------------------------------------------------------- dates (pure, unit-tested)
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]; // 29 February is not offered: it is not in every year
+const pad = n => String(n).padStart(2, '0');
+
+// "31/03, 20/12" -> [{ day: 20, month: 12 }, { day: 31, month: 3 }]: at most 4 dates, each a real day of the year,
+// in school-year order (from September).
+function parseTermEnds(input) {
+    const parts = (Array.isArray(input) ? input : String(input || '').split(',')).map(p => String(p).trim()).filter(Boolean);
+    if (parts.length > 4) throw fail(422, 'Give at most four end-of-term dates.', 'termEnds');
+    const seen = new Set();
+    return parts.map(part => {
+        const m = /^(\d{1,2})\s*\/\s*(\d{1,2})$/.exec(part);
+        const day = m ? Number(m[1]) : NaN, month = m ? Number(m[2]) : NaN;
+        if (!m || month < 1 || month > 12 || day < 1 || day > DAYS_IN_MONTH[month - 1]) {
+            throw fail(422, `"${part}" is not a date: write the day and month as DD/MM, for example 20/12.`, 'termEnds');
+        }
+        const key = `${pad(day)}/${pad(month)}`;
+        if (seen.has(key)) throw fail(422, `The date ${key} is given twice.`, 'termEnds');
+        seen.add(key);
+        return { day, month };
+    }).sort((a, b) => (a.month + 3) % 12 - (b.month + 3) % 12 || a.day - b.day);
+}
+const formatTermEnds = list => list.map(d => `${pad(d.day)}/${pad(d.month)}`).join(',');
+
+function zoneOf(timeZone) {
+    try { if (timeZone) { new Intl.DateTimeFormat('en-GB', { timeZone }); return timeZone; } } catch { /* unknown zone */ }
+    return DEFAULT_ZONE;
+}
+
+// The calendar day at `date` in the school's time zone.
+function localDay(date, timeZone) {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: zoneOf(timeZone), year: 'numeric', month: '2-digit', day: '2-digit' })
+        .formatToParts(date).map(p => [p.type, p.value]));
+    return { y: Number(parts.year), m: Number(parts.month), d: Number(parts.day) };
+}
+
+// The instant of midnight starting day y-m-d in the school's time zone.
+function zonedMidnight(y, m, d, timeZone) {
+    const guess = Date.UTC(y, m - 1, d);
+    const seen = localDay(new Date(guess), timeZone);
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: zoneOf(timeZone), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+        .formatToParts(new Date(guess)).map(p => [p.type, p.value]));
+    const shown = Date.UTC(seen.y, seen.m - 1, seen.d, Number(parts.hour), Number(parts.minute));
+    return new Date(guess - (shown - guess));
+}
+
+const dayNumber = ({ y, m, d }) => Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+const isoDay = ({ y, m, d }) => `${y}-${pad(m)}-${pad(d)}`;
+
+// The automatic exports due on `today` (a local calendar day), most important first:
+// each end-of-term date reached in the last TERM_WINDOW_DAYS, then this month's safety net.
+function dueOccasions({ today, monthly, termEnds }) {
+    const due = [];
+    for (const { day, month } of termEnds) {
+        for (const y of [today.y, today.y - 1]) {
+            const date = { y, m: month, d: day };
+            const age = dayNumber(today) - dayNumber(date);
+            if (age >= 0 && age <= TERM_WINDOW_DAYS) { due.push({ kind: 'term', occasion: `term:${isoDay(date)}` }); break; }
+        }
+    }
+    if (monthly) due.push({ kind: 'monthly', occasion: `monthly:${today.y}-${pad(today.m)}` });
+    return due;
+}
+
+// ---------------------------------------------------------------- the service
 // BIGINT read as text on both drivers (see migrations/postgres/README.md), turned into a number here.
-const COLUMNS = `e.id, e.requested_by, e.requested_by_name, e.status, e.encrypted, e.file_name, CAST(e.file_bytes AS VARCHAR(20)) AS file_bytes,
+const COLUMNS = `e.id, e.kind, e.requested_by, e.requested_by_name, e.status, e.encrypted, e.file_name, CAST(e.file_bytes AS VARCHAR(20)) AS file_bytes,
     e.sha256, e.record_count, e.error, e.created_at, e.started_at, e.finished_at, e.expires_at, e.download_count, e.last_downloaded_at,
     d.name AS last_downloaded_by_name`;
 const FROM = 'FROM school_exports e LEFT JOIN Admins d ON d.id = e.last_downloaded_by';
 const shape = r => ({ ...r, file_bytes: r.file_bytes === null ? null : Number(r.file_bytes), encrypted: Boolean(r.encrypted) });
+const isUniqueViolation = error => error && (error.number === 2627 || error.number === 2601);
 
 function createExportJobs({ uploadDir, directory = exportDirectory(), now = () => new Date(), verifyPassword = (plain, hash) => bcrypt.compare(plain, hash) } = {}) {
     let running = Promise.resolve();
@@ -44,15 +122,72 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
     // The archive of a job, if the job id and key are safe to use as a file name.
     const fileOf = row => (row && /^[a-f0-9]{32}$/.test(String(row.file_key || '').trim()) ? path.join(directory, `${String(row.file_key).trim()}.zip`) : null);
 
+    async function getSettings(schoolId) {
+        const row = (await query('SELECT monthly, term_ends, updated_at FROM school_backup_settings WHERE school_id = @s', { s: [sql.Int, schoolId] })).recordset[0];
+        let termEnds;
+        try { termEnds = parseTermEnds(row ? row.term_ends || '' : DEFAULT_TERM_ENDS); } catch { termEnds = []; }
+        return { monthly: row ? Boolean(row.monthly) : true, termEnds, termEndsText: formatTermEnds(termEnds).replace(/,/g, ', '), saved: Boolean(row) };
+    }
+
+    async function lastDownload(schoolId) {
+        return (await query(`SELECT e.last_downloaded_at, d.name AS last_downloaded_by_name ${FROM}
+            WHERE e.school_id = @s AND e.last_downloaded_at IS NOT NULL ORDER BY e.last_downloaded_at DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY`, { s: [sql.Int, schoolId] })).recordset[0] || null;
+    }
+
     async function history(schoolId) {
         return runWithSchool(schoolId, async () => {
             await expireOld(schoolId);
             const rows = (await query(`SELECT ${COLUMNS} ${FROM} WHERE e.school_id = @s ORDER BY e.created_at DESC, e.id DESC OFFSET 0 ROWS FETCH NEXT 30 ROWS ONLY`,
                 { s: [sql.Int, schoolId] })).recordset.map(shape);
-            const last = (await query(`SELECT e.last_downloaded_at, d.name AS last_downloaded_by_name ${FROM}
-                WHERE e.school_id = @s AND e.last_downloaded_at IS NOT NULL ORDER BY e.last_downloaded_at DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY`, { s: [sql.Int, schoolId] })).recordset[0];
-            return { exports: rows, lastDownload: last || null, expiryHours: EXPIRY_HOURS };
+            return { exports: rows, lastDownload: await lastDownload(schoolId), expiryHours: EXPIRY_HOURS, autoExpiryDays: AUTO_EXPIRY_DAYS, settings: await getSettings(schoolId) };
         });
+    }
+
+    // For the reminder on the admin dashboard.
+    async function status(schoolId) {
+        return runWithSchool(schoolId, async () => {
+            await expireOld(schoolId);
+            const ready = (await query(`SELECT id, kind, created_at, expires_at FROM school_exports
+                WHERE school_id = @s AND status = 'ready' AND kind <> 'manual' AND download_count = 0
+                ORDER BY created_at DESC OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY`, { s: [sql.Int, schoolId] })).recordset[0] || null;
+            const last = await lastDownload(schoolId);
+            const days = last ? Math.floor((now().getTime() - new Date(last.last_downloaded_at).getTime()) / 86400000) : null;
+            return { readyAutomatic: ready, lastDownloadAt: last ? last.last_downloaded_at : null, daysSinceDownload: days };
+        });
+    }
+
+    async function saveSettings({ schoolId, admin, monthly, termEnds }) {
+        if (typeof monthly !== 'boolean') throw fail(422, 'Choose whether to prepare a monthly export.', 'monthly');
+        const dates = formatTermEnds(parseTermEnds(termEnds));
+        return runWithSchool(schoolId, async () => {
+            await query(upsert('school_backup_settings', ['school_id'],
+                { school_id: '@s', monthly: '@monthly', term_ends: '@ends', updated_by: '@by', updated_at: '@now' },
+                'monthly = @monthly, term_ends = @ends, updated_by = @by, updated_at = @now'), {
+                s: [sql.Int, schoolId], monthly: [sql.Bit, monthly], ends: [sql.VarChar(40), dates || null], by: [sql.Int, admin.id], now: [sql.DateTime2, now()],
+            });
+            return getSettings(schoolId);
+        });
+    }
+
+    // Inserts the export row and queues the job; false when the database refuses it (already one waiting or running
+    // for the school, or this automatic occasion already prepared).
+    async function queue(schoolId, { kind, occasion = null, requestedBy = null, requestedByName = null, ip = null, password = null }) {
+        const key = crypto.randomBytes(16).toString('hex');
+        try {
+            await query(`INSERT INTO school_exports (school_id, kind, occasion, requested_by, requested_by_name, request_ip, status, encrypted, file_key, created_at)
+                VALUES (@s, @kind, @occasion, @by, @name, @ip, 'queued', @enc, @key, @now)`, {
+                s: [sql.Int, schoolId], kind: [sql.VarChar(10), kind], occasion: [sql.VarChar(40), occasion], by: [sql.Int, requestedBy],
+                name: [sql.NVarChar(200), requestedByName], ip: [sql.NVarChar(45), ip ? String(ip).slice(0, 45) : null],
+                enc: [sql.Bit, Boolean(password)], key: [sql.Char(32), key], now: [sql.DateTime2, now()],
+            });
+        } catch (error) {
+            if (isUniqueViolation(error)) return null;
+            throw error;
+        }
+        const id = (await query('SELECT id FROM school_exports WHERE file_key = @key AND school_id = @s', { key: [sql.Char(32), key], s: [sql.Int, schoolId] })).recordset[0].id;
+        const job = { id, key, schoolId, kind, password };
+        running = running.then(() => run(job)).catch(() => {});
+        return id;
     }
 
     async function request({ schoolId, admin, accountPassword, zipPassword, ip }) {
@@ -71,25 +206,12 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
             if (!account || String(account.role || '').trim().toLowerCase() !== 'admin') throw fail(403, 'Only a school administrator can export the school data.');
             if (!account.password || !await verifyPassword(accountPassword, account.password)) throw fail(403, 'Your password is not correct.', 'accountPassword');
 
-            const today = (await query('SELECT COUNT(*) AS n FROM school_exports WHERE school_id = @s AND created_at >= @since',
+            const today = (await query("SELECT COUNT(*) AS n FROM school_exports WHERE school_id = @s AND kind = 'manual' AND created_at >= @since",
                 { s: [sql.Int, schoolId], since: [sql.DateTime2, new Date(now().getTime() - 86400000)] })).recordset[0].n;
             if (today >= DAILY_LIMIT) throw fail(429, `At most ${DAILY_LIMIT} exports a day. Download one of today's archives instead.`);
 
-            const key = crypto.randomBytes(16).toString('hex');
-            let id;
-            try {
-                await query(`INSERT INTO school_exports (school_id, requested_by, requested_by_name, request_ip, status, encrypted, file_key, created_at)
-                    VALUES (@s, @by, @name, @ip, 'queued', @enc, @key, @now)`, {
-                    s: [sql.Int, schoolId], by: [sql.Int, account.id], name: [sql.NVarChar(200), account.name || null],
-                    ip: [sql.NVarChar(45), ip ? String(ip).slice(0, 45) : null], enc: [sql.Bit, Boolean(archivePassword)], key: [sql.Char(32), key], now: [sql.DateTime2, now()],
-                });
-                id = (await query('SELECT id FROM school_exports WHERE file_key = @key AND school_id = @s', { key: [sql.Char(32), key], s: [sql.Int, schoolId] })).recordset[0].id;
-            } catch (error) {
-                if (error.number === 2627 || error.number === 2601) throw fail(409, 'An export of this school is already being prepared.');
-                throw error;
-            }
-            const job = { id, key, schoolId, password: archivePassword };
-            running = running.then(() => run(job)).catch(() => {});
+            const id = await queue(schoolId, { kind: 'manual', requestedBy: account.id, requestedByName: account.name || null, ip, password: archivePassword });
+            if (id === null) throw fail(409, 'An export of this school is already being prepared.');
             return { id, status: 'queued', encrypted: Boolean(archivePassword) };
         });
     }
@@ -121,10 +243,11 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
             const hash = crypto.createHash('sha256');
             for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
             const finished = now();
+            const keep = job.kind === 'manual' ? EXPIRY_HOURS * 3600000 : AUTO_EXPIRY_DAYS * 86400000;
             await setStatus(job, {
                 status: 'ready', file_name: archiveName(manifest.school.code, finished), file_bytes: fs.statSync(file).size, sha256: hash.digest('hex'),
                 record_count: Object.values(manifest.rows).reduce((a, b) => a + b, 0), finished_at: finished,
-                expires_at: new Date(finished.getTime() + EXPIRY_HOURS * 3600000),
+                expires_at: new Date(finished.getTime() + keep),
             });
         } catch (error) {
             fs.rmSync(partial, { force: true });
@@ -161,9 +284,39 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
         }
     }
 
-    // Every hour: expired archives are deleted. On server start (startup: true) also: exports cut off by the restart
-    // are marked failed, and leftover files no ready export refers to are removed. Nothing is running at that
-    // moment; the hourly pass never touches a running export's file. Works across schools, one school at a time.
+    // Queues the automatic exports due today in each active school (its own time zone). One school's problem never
+    // stops the others. Returns what was queued, for the logs and tests.
+    async function scheduleAutomatic() {
+        const queued = [];
+        const schools = (await runWithoutSchool(() => query("SELECT id, timezone FROM schools WHERE status = 'active'"))).recordset;
+        for (const school of schools) {
+            try {
+                await runWithSchool(school.id, async () => {
+                    const settings = await getSettings(school.id);
+                    const today = localDay(now(), school.timezone);
+                    for (const due of dueOccasions({ today, monthly: settings.monthly, termEnds: settings.termEnds })) {
+                        const done = (await query('SELECT COUNT(*) AS n FROM school_exports WHERE school_id = @s AND occasion = @o',
+                            { s: [sql.Int, school.id], o: [sql.VarChar(40), due.occasion] })).recordset[0].n;
+                        if (done) continue;
+                        if (due.kind === 'monthly') {
+                            // the safety net: only when nobody exported the school yet this month (by hand or automatically)
+                            const since = zonedMidnight(today.y, today.m, 1, school.timezone);
+                            const thisMonth = (await query("SELECT COUNT(*) AS n FROM school_exports WHERE school_id = @s AND created_at >= @since AND status IN ('queued', 'running', 'ready', 'expired')",
+                                { s: [sql.Int, school.id], since: [sql.DateTime2, since] })).recordset[0].n;
+                            if (thisMonth) continue;
+                        }
+                        const id = await queue(school.id, { kind: due.kind, occasion: due.occasion, requestedByName: due.kind === 'term' ? 'Automatic (end of term)' : 'Automatic (monthly)' });
+                        if (id !== null) queued.push({ schoolId: school.id, id, ...due });
+                    }
+                });
+            } catch { /* next school */ }
+        }
+        return queued;
+    }
+
+    // Every hour: expired archives are deleted and due automatic exports queued. On server start (startup: true)
+    // also: exports cut off by the restart are marked failed, and leftover files no ready export refers to are
+    // removed (nothing is running at that moment; the hourly pass never touches a running export's file).
     async function maintain({ startup = false } = {}) {
         const schools = (await runWithoutSchool(() => query('SELECT id FROM schools'))).recordset.map(r => r.id);
         const keep = new Set();
@@ -184,9 +337,10 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
                 if (match && (match[2] || !keep.has(match[1]))) fs.rmSync(path.join(directory, name), { force: true });
             }
         }
+        return scheduleAutomatic();
     }
 
-    return { history, request, download, maintain, idle: () => running, fileOf };
+    return { history, status, request, download, getSettings, saveSettings, scheduleAutomatic, maintain, idle: () => running, fileOf };
 }
 
 // The server's single instance (server.js starts its maintenance).
@@ -196,4 +350,7 @@ function exportJobs() {
     return shared;
 }
 
-module.exports = { createExportJobs, exportJobs, exportDirectory, EXPIRY_HOURS, DAILY_LIMIT, ZIP_PASSWORD };
+module.exports = {
+    createExportJobs, exportJobs, exportDirectory, parseTermEnds, formatTermEnds, localDay, zonedMidnight, dueOccasions,
+    EXPIRY_HOURS, AUTO_EXPIRY_DAYS, DAILY_LIMIT, TERM_WINDOW_DAYS, DEFAULT_TERM_ENDS, ZIP_PASSWORD,
+};

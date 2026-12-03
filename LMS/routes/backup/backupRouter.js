@@ -1,7 +1,9 @@
 // School data backups (model/backup/exportJobs.js). School administrators only.
 //   GET  /api/v1/backups                 the school's exports (who, when, state, downloads) and the last download
 //   POST /api/v1/backups                 { accountPassword, zipPassword? } prepares a new export (202)
-//   GET  /api/v1/backups/:id/download    the archive, while it is available (24 hours)
+//   GET  /api/v1/backups/:id/download    the archive, while it is available (24 hours; automatic exports 14 days)
+//   GET  /api/v1/backups/status          for the dashboard reminder: an automatic export ready, days since a download
+//   PUT  /api/v1/backups/settings        { monthly: true|false, termEnds: "20/12, 31/03, 30/06" } automatic exports
 const express = require('express');
 const isLogin = require('../../middlewares/isLogin');
 const { isLegacyAdministrator } = require('../../utils/legacyAccountRole');
@@ -23,8 +25,8 @@ const handle = fn => async (req, res, next) => {
         if (err.statusCode && err.statusCode < 500) {
             return res.status(err.statusCode).json({ status: 'error', message: err.message, ...(err.field ? { field: err.field } : {}) });
         }
-        if (err.number === 208) { // the table is missing: migration 027 not applied yet
-            return res.status(503).json({ status: 'error', message: 'Backups need the database update 027_school_exports. Ask the person who maintains the server to apply it.' });
+        if (err.number === 208 || err.number === 207) { // a table or column is missing: migration 027 or 029 not applied yet
+            return res.status(503).json({ status: 'error', message: 'Backups need the database updates 027_school_exports and 029_backup_schedule. Ask the person who maintains the server to apply them.' });
         }
         next(err);
     }
@@ -34,6 +36,15 @@ router.use(isLogin, administratorOnly, (req, res, next) => { res.set('Cache-Cont
 
 router.get('/', handle(async (req, res) => {
     res.json({ status: 'success', data: await jobsFor(req).history(req.schoolId) });
+}));
+
+router.get('/status', handle(async (req, res) => {
+    res.json({ status: 'success', data: await jobsFor(req).status(req.schoolId) });
+}));
+
+router.put('/settings', handle(async (req, res) => {
+    const { monthly, termEnds } = req.body || {};
+    res.json({ status: 'success', data: await jobsFor(req).saveSettings({ schoolId: req.schoolId, admin: { id: req.auth.legacyId }, monthly, termEnds }) });
 }));
 
 router.post('/', handle(async (req, res) => {

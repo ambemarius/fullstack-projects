@@ -6,7 +6,8 @@
           <b>without KodoSchool</b>, with Excel, LibreOffice or Google Sheets, so your school keeps its records even if KodoSchool
           cannot be reached one day.</p>
         <ol class="tt-steps">
-          <li><b>Export at least once a month</b>, and at the end of every term.</li>
+          <li><b>Download an export at least once a month</b>, and at the end of every term. KodoSchool prepares them for you
+            (see <a href="#bkAutoTitle">Automatic exports</a>); you only have to download them.</li>
           <li><b>Keep the file off this computer</b>: an external drive, a second computer, or your own cloud storage.</li>
           <li><b>Protect it.</b> It holds personal data about children, parents and staff. Store it as carefully as your paper registers.</li>
         </ol>
@@ -39,9 +40,24 @@
         </form>
       </section>
 
+      <section class="card" aria-labelledby="bkAutoTitle">
+        <h2 id="bkAutoTitle">Automatic exports</h2>
+        <p class="muted">Prepared by KodoSchool without a password (a password cannot be kept on the server) and kept <span id="bkAutoDays">14</span> days
+          for you to download. Every administrator sees a reminder on the dashboard when one is ready. For an encrypted copy, prepare an export above.</p>
+        <form id="bkAutoForm" novalidate>
+          <label class="field"><input type="checkbox" id="bkMonthly" /> Each month, if nobody has exported the school yet that month, prepare one on the 1st</label>
+          <label class="field">End-of-term dates (day/month, every year; up to four, separated by commas)
+            <input type="text" id="bkTermEnds" inputmode="numeric" placeholder="20/12, 31/03, 30/06" maxlength="60" />
+          </label>
+          <p class="muted">An export is prepared on each of these dates. Change them to your school's calendar; leave the box empty for none.</p>
+          <button type="submit" class="btn btn-secondary" id="bkAutoSave">Save</button>
+          <p id="bkAutoMsg" class="msg" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+
       <section class="card" aria-labelledby="bkListTitle">
         <h2 id="bkListTitle">Exports of this school</h2>
-        <p class="muted">Every administrator of the school sees this list. A file can be downloaded for <span id="bkHours">24</span> hours after it is ready, then it is deleted from the server.</p>
+        <p class="muted">Every administrator of the school sees this list. A file you prepare can be downloaded for <span id="bkHours">24</span> hours after it is ready (automatic ones for 14 days), then it is deleted from the server.</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th scope="col">Asked for</th><th scope="col">By</th><th scope="col">State</th><th scope="col">Password</th><th scope="col">Records</th><th scope="col">Size</th><th scope="col">Downloads</th><th scope="col"><span class="sr-only">Action</span></th></tr></thead>

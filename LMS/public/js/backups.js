@@ -12,8 +12,15 @@
 
   encrypt.addEventListener('change', () => { $('bkZipFields').hidden = !encrypt.checked; });
 
+  let settingsShown = false;
   function render(data) {
     $('bkHours').textContent = data.expiryHours;
+    $('bkAutoDays').textContent = data.autoExpiryDays;
+    if (!settingsShown && data.settings) { // filled once, so a refresh never overwrites what is being typed
+      $('bkMonthly').checked = data.settings.monthly;
+      $('bkTermEnds').value = data.settings.termEndsText;
+      settingsShown = true;
+    }
     const last = data.lastDownload;
     if (last) {
       const days = Math.floor((Date.now() - new Date(last.last_downloaded_at).getTime()) / 86400000);
@@ -63,6 +70,18 @@
     $('bkZipFields').hidden = true;
     say('The export is being prepared. It appears below when it is ready (usually under a minute).', 'ok');
     load();
+  });
+
+  $('bkAutoForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const out = $('bkAutoMsg');
+    $('bkAutoSave').disabled = true;
+    const r = await api('/backups/settings', { method: 'PUT', body: JSON.stringify({ monthly: $('bkMonthly').checked, termEnds: $('bkTermEnds').value }) });
+    $('bkAutoSave').disabled = false;
+    if (!r.ok) { out.textContent = (r.data && r.data.message) || 'The settings could not be saved.'; out.className = 'msg error'; return; }
+    $('bkTermEnds').value = r.data.data.termEndsText;
+    out.textContent = 'Saved.';
+    out.className = 'msg ok';
   });
 
   // Downloads go through fetch so they work with token and cookie sessions alike.
