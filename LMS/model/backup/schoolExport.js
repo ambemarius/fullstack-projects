@@ -205,7 +205,7 @@ You do not need KodoSchool to read it:
       Windows PowerShell:  Get-FileHash -Algorithm SHA256 "data\\students.jsonl"
       and compare with the value in manifest.json.
 
-Passwords are not included. After a restore, every user chooses a new password.
+Passwords are not included.
 ${consistent ? '' : '\nNote: this database could not take a single snapshot; records changed during the export may differ slightly.\n'}${missingFiles.length ? `\nNote: ${missingFiles.length} referenced file(s) were missing on the server and are not included (listed in manifest.json).\n` : ''}
 FRANÇAIS
 --------
@@ -230,11 +230,12 @@ KodoSchool n'est pas nécessaire pour la lire :
       Le nombre d'enregistrements et l'empreinte SHA-256 de chaque fichier, pour vérifier qu'il est
       complet et intact (PowerShell : Get-FileHash -Algorithm SHA256 "data\\students.jsonl").
 
-Les mots de passe ne sont pas inclus. Après une restauration, chaque utilisateur en choisit un nouveau.
+Les mots de passe des comptes ne sont pas inclus.
 `;
 
 // Writes the archive to `output` (a writable stream). Returns the manifest.
-async function exportSchool({ schoolId, output, uploadDir, now = new Date(), log = () => {} }) {
+// password: optional; the archive is then encrypted with AES-256 (utils/zipWriter.js), opened with 7-Zip or similar.
+async function exportSchool({ schoolId, output, uploadDir, password = null, now = new Date(), log = () => {} }) {
     if (!Number.isSafeInteger(schoolId) || schoolId < 1) throw new Error('Choose a school to export.');
     await poolConnect;
     const generatedAt = now.toISOString();
@@ -253,7 +254,7 @@ async function exportSchool({ schoolId, output, uploadDir, now = new Date(), log
     });
     const { when, zone } = timeFormatter(school.timezone);
 
-    const zip = createZipWriter(output, { modified: now });
+    const zip = createZipWriter(output, { modified: now, password });
     const entries = [];
     const add = async (name, content) => {
         const buffer = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
@@ -346,7 +347,7 @@ async function exportSchool({ schoolId, output, uploadDir, now = new Date(), log
         format: FORMAT, formatVersion: FORMAT_VERSION, generatedAt,
         school: { id: school.id, code: school.code, name: school.name, educationSystem: school.education_system ?? null, timeZone: zone },
         sourceEngine: engine, databaseVersion: version.latest, consistentSnapshot: consistent,
-        rows: counts, missingFiles, passwordsIncluded: false,
+        rows: counts, missingFiles, passwordsIncluded: false, encrypted: Boolean(password),
         files: entries,
     };
     await zip.addBuffer('manifest.json', JSON.stringify(manifest, null, 2));

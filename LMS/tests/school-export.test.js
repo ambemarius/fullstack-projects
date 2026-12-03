@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const { PassThrough } = require('node:stream');
 const { createZipWriter } = require('../utils/zipWriter');
 const { buildWorkbook, sheetNames } = require('../utils/xlsxWriter');
@@ -143,4 +144,59 @@ test('catalog: every sheet gives each row as many values as its header, even wit
     assert.equal(new Set(catalog.SHEETS.map(s => s.file)).size, catalog.SHEETS.length, 'CSV names are unique');
     const charges = catalog.SHEETS.find(s => s.name === 'Charges').rows(ctx)[0];
     assert.deepEqual([charges[5], charges[8], charges[9]], [5000, 2000, 3000]);
+});
+
+// Decrypts one WinZip AES (AE-2) entry following the published specification, independently of the writer.
+function decryptAes(buffer, password) {
+    const end = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    let at = buffer.readUInt32LE(end + 16);
+    const out = {};
+    for (let i = 0, n = buffer.readUInt16LE(end + 10); i < n; i++) {
+        assert.equal(buffer.readUInt16LE(at + 10), 99, 'method 99 (AES)');
+        assert.equal(buffer.readUInt16LE(at + 8) & 1, 1, 'encrypted flag');
+        const compressed = buffer.readUInt32LE(at + 20), size = buffer.readUInt32LE(at + 24);
+        const nameLength = buffer.readUInt16LE(at + 28), extraLength = buffer.readUInt16LE(at + 30), local = buffer.readUInt32LE(at + 42);
+        const name = buffer.toString('utf8', at + 46, at + 46 + nameLength);
+        const extra = buffer.subarray(at + 46 + nameLength, at + 46 + nameLength + extraLength);
+        assert.deepEqual([...extra], [0x01, 0x99, 0x07, 0x00, 0x02, 0x00, 0x41, 0x45, 0x03, 0x08, 0x00], 'AE-2, AES-256, deflate');
+        const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
+        const data = buffer.subarray(start, start + compressed);
+        const salt = data.subarray(0, 16), verifier = data.subarray(16, 18), body = data.subarray(18, data.length - 10), tag = data.subarray(data.length - 10);
+        const key = crypto.pbkdf2Sync(password, salt, 1000, 66, 'sha1');
+        if (!key.subarray(64).equals(verifier)) throw new Error('wrong password');
+        assert.ok(crypto.createHmac('sha1', key.subarray(32, 64)).update(body).digest().subarray(0, 10).equals(tag), `${name} authentication code`);
+        const plain = Buffer.alloc(body.length);
+        for (let b = 0; b * 16 < body.length; b++) {
+            const counter = Buffer.alloc(16);
+            counter.writeUInt32LE(b + 1, 0);
+            const c = crypto.createCipheriv('aes-256-ecb', key.subarray(0, 32), null);
+            c.setAutoPadding(false);
+            const stream = c.update(counter);
+            for (let j = 0; j < 16 && b * 16 + j < body.length; j++) plain[b * 16 + j] = body[b * 16 + j] ^ stream[j];
+        }
+        out[name] = zlib.inflateRawSync(plain);
+        assert.equal(out[name].length, size);
+        at += 46 + nameLength + extraLength + buffer.readUInt16LE(at + 32);
+    }
+    return out;
+}
+
+test('zip writer with a password: AES-256 entries decrypt per the WinZip specification; a wrong password is detected', async () => {
+    const big = crypto.randomBytes(70000); // incompressible, so many counter blocks are used
+    const out = new PassThrough();
+    const chunks = [];
+    out.on('data', c => chunks.push(c));
+    const zip = createZipWriter(out, { password: 'School-Backup 2026!' });
+    await zip.addBuffer('README.txt', 'Élève ✓');
+    await zip.addBuffer('big.bin', big);
+    await zip.addBuffer('empty.txt', Buffer.alloc(0));
+    await zip.finish();
+    const buffer = Buffer.concat(chunks);
+    assert.ok(!buffer.includes(Buffer.from('lève')), 'contents are not readable in the archive');
+    const files = decryptAes(buffer, 'School-Backup 2026!');
+    assert.equal(files['README.txt'].toString('utf8'), 'Élève ✓');
+    assert.ok(files['big.bin'].equals(big));
+    assert.equal(files['empty.txt'].length, 0);
+    assert.throws(() => decryptAes(buffer, 'wrong password'), /wrong password/);
+    assert.throws(() => createZipWriter(new PassThrough(), { password: '' }), /non-empty/);
 });

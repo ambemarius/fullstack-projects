@@ -53,6 +53,7 @@ const ROUTES = [
     ['/finance', '../routes/finance/financeRouter'],
     ['/api/v1/attendance', '../routes/attendance/attendanceRouter'],
     ['/api/v1/library', '../routes/inventory/loansRouter'],
+    ['/api/v1/backups', '../routes/backup/backupRouter'],
     ['/', '../routes/inventory/inventoryRouter'],
 ];
 

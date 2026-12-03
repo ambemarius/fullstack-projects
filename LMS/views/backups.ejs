@@ -1,0 +1,57 @@
+<%- include('partials/admin-shell-start', { title: 'Backups', active: 'backups' }) %>
+      <section class="card" aria-labelledby="bkGuideTitle">
+        <h2 id="bkGuideTitle">Keep a copy of your school's data</h2>
+        <p>An export is <b>one ZIP file with all of your school's data</b>: pupils, staff, parents, classes, marks, report card settings,
+          attendance, fees and payments, library and laboratory, timetables, and the documents you uploaded. You can open it
+          <b>without KodoSchool</b>, with Excel, LibreOffice or Google Sheets, so your school keeps its records even if KodoSchool
+          cannot be reached one day.</p>
+        <ol class="tt-steps">
+          <li><b>Export at least once a month</b>, and at the end of every term.</li>
+          <li><b>Keep the file off this computer</b>: an external drive, a second computer, or your own cloud storage.</li>
+          <li><b>Protect it.</b> It holds personal data about children, parents and staff. Store it as carefully as your paper registers.</li>
+        </ol>
+        <p id="bkLast" class="muted"></p>
+      </section>
+
+      <section class="card" aria-labelledby="bkNewTitle">
+        <h2 id="bkNewTitle">Prepare an export</h2>
+        <form id="bkForm" autocomplete="off" novalidate>
+          <label class="field">Your password (to confirm it is you)
+            <input type="password" id="bkAccountPassword" autocomplete="current-password" required />
+          </label>
+          <fieldset class="field">
+            <legend>Protect the file with a password? (optional)</legend>
+            <label><input type="checkbox" id="bkEncrypt" /> Yes, encrypt the archive</label>
+            <div id="bkZipFields" hidden>
+              <label class="field">Archive password (8 or more characters: letters without accents, digits, spaces or symbols)
+                <input type="password" id="bkZipPassword" autocomplete="new-password" minlength="8" maxlength="128" />
+              </label>
+              <label class="field">Type it again
+                <input type="password" id="bkZipPassword2" autocomplete="new-password" minlength="8" maxlength="128" />
+              </label>
+              <p class="alert alert-warning"><b>Write this password down and keep it safe.</b> Nobody can open the file without it,
+                not even KodoSchool. An encrypted file opens with the free program <b>7-Zip</b> (www.7-zip.org) or WinRAR,
+                not by double-clicking in Windows.</p>
+            </div>
+          </fieldset>
+          <button type="submit" class="btn" id="bkSubmit">Prepare the export</button>
+          <p id="bkMsg" class="msg" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="bkListTitle">
+        <h2 id="bkListTitle">Exports of this school</h2>
+        <p class="muted">Every administrator of the school sees this list. A file can be downloaded for <span id="bkHours">24</span> hours after it is ready, then it is deleted from the server.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">Asked for</th><th scope="col">By</th><th scope="col">State</th><th scope="col">Password</th><th scope="col">Records</th><th scope="col">Size</th><th scope="col">Downloads</th><th scope="col"><span class="sr-only">Action</span></th></tr></thead>
+            <tbody id="bkRows"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+<%- include('partials/admin-shell-end') %>
+  <script src="/js/app.js"></script>
+  <script src="/js/toast.js"></script>
+  <script src="/js/backups.js"></script>
+</body>
+</html>

@@ -54,6 +54,8 @@ for (const page of ['timetable-teacher','timetable-student']) {
     });
 }
 webRouter.get('/promotion', (req, res) => res.render('promotion'));
+// School data backups (the API checks the administrator).
+webRouter.get('/backups', (req, res) => res.render('backups'));
 webRouter.get('/parent-dashboard', (req, res) => res.render('parent-dashboard'));
 webRouter.get('/staff-dashboard', (req, res) => res.render('staff-dashboard'));
 // Administrators get the page inside the admin layout (side menu); the discipline master keeps the staff layout.

@@ -8,6 +8,7 @@ async function startServer({ database, createApplication, port, host } = {}) {
     const createApp = createApplication || require('./app/app').createApp;
     const listenPort = port ?? process.env.PORT ?? 2026;
     let server;
+    let maintenance = null;
     try {
         await db.connect();
         // Schema setup is explicit maintenance, never a server-start side effect.
@@ -18,6 +19,13 @@ async function startServer({ database, createApplication, port, host } = {}) {
             server.listen(listenPort, host, resolve);
         });
         server.on('error', () => console.error('HTTP server error'));
+        // School backups: clean up after a restart, then delete expired archives every hour (real database only).
+        if (!database) {
+            const jobs = require('./model/backup/exportJobs').exportJobs();
+            jobs.maintain({ startup: true }).catch(() => console.error('Backup maintenance failed (is migration 027 applied?)'));
+            maintenance = setInterval(() => jobs.maintain().catch(() => {}), 3600000);
+            maintenance.unref();
+        }
     } catch (err) {
         await db.close().catch(() => {});
         throw err;
@@ -26,6 +34,7 @@ async function startServer({ database, createApplication, port, host } = {}) {
         server,
         async close() {
             try {
+                clearInterval(maintenance);
                 await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
             } finally {
                 await db.close();
