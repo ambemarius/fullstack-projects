@@ -6,6 +6,7 @@ config/.env
 config/.env.*
 !config/.env.example
 !config/.env.test.local.example
+!config/.env.postgres.example
 coverage/
 *.log
 backups/
@@ -16,3 +17,4 @@ test-results/private/
 
 # Private uploads (served via authenticated /files route)
 uploads/
+uploads-pg/
