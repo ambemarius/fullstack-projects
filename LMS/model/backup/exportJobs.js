@@ -9,7 +9,9 @@
 //    the server was off that day;
 //  - 'monthly': on or after the 1st of each month, when nobody exported the school yet that month (a safety net);
 //  - no password (it cannot be stored); kept AUTO_EXPIRY_DAYS; each occasion at most once per school (unique index
-//    on school_exports.occasion, so a restart or a second server never prepares it twice).
+//    on school_exports.occasion, so a restart or a second server never prepares it twice);
+//  - if it fails, it is tried again RETRY_AFTER_HOURS later, at most MAX_ATTEMPTS times: the failed row keeps its
+//    history under the occasion "<occasion>:failed:<id>", which frees the occasion for the next attempt.
 // For every export: one waiting or running per school (unique index), one running at a time on the server, so a big
 // school cannot slow everyone down. When the archive expires it is deleted; the row stays as the record of who
 // exported the data and when, and every administrator of the school sees that history on the Backups page.
@@ -26,6 +28,8 @@ const EXPIRY_HOURS = 24;
 const AUTO_EXPIRY_DAYS = 14;
 const DAILY_LIMIT = 10;
 const TERM_WINDOW_DAYS = 30;
+const RETRY_AFTER_HOURS = 6;  // a failed automatic export is tried again after this long ...
+const MAX_ATTEMPTS = 3;       // ... at most this many times for the same occasion
 const DEFAULT_TERM_ENDS = '20/12,31/03,30/06'; // a usual Cameroon school year; each school sets its own dates
 const DEFAULT_ZONE = 'Africa/Douala';
 const ZIP_PASSWORD = /^[\x20-\x7E]{8,128}$/; // printable ASCII: accented letters are read differently by some unzip programs
@@ -295,9 +299,17 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
                     const settings = await getSettings(school.id);
                     const today = localDay(now(), school.timezone);
                     for (const due of dueOccasions({ today, monthly: settings.monthly, termEnds: settings.termEnds })) {
-                        const done = (await query('SELECT COUNT(*) AS n FROM school_exports WHERE school_id = @s AND occasion = @o',
-                            { s: [sql.Int, school.id], o: [sql.VarChar(40), due.occasion] })).recordset[0].n;
-                        if (done) continue;
+                        const current = (await query('SELECT id, status, finished_at FROM school_exports WHERE school_id = @s AND occasion = @o',
+                            { s: [sql.Int, school.id], o: [sql.VarChar(40), due.occasion] })).recordset[0];
+                        if (current) {
+                            if (current.status !== 'failed') continue;
+                            const failedBefore = (await query('SELECT COUNT(*) AS n FROM school_exports WHERE school_id = @s AND occasion LIKE @like',
+                                { s: [sql.Int, school.id], like: [sql.VarChar(60), `${due.occasion}:failed:%`] })).recordset[0].n;
+                            const waited = !current.finished_at || now().getTime() - new Date(current.finished_at).getTime() >= RETRY_AFTER_HOURS * 3600000;
+                            if (failedBefore + 1 >= MAX_ATTEMPTS || !waited) continue;
+                            await query("UPDATE school_exports SET occasion = @renamed WHERE id = @id AND school_id = @s AND status = 'failed'",
+                                { renamed: [sql.VarChar(40), `${due.occasion}:failed:${current.id}`], id: [sql.Int, current.id], s: [sql.Int, school.id] });
+                        }
                         if (due.kind === 'monthly') {
                             // the safety net: only when nobody exported the school yet this month (by hand or automatically)
                             const since = zonedMidnight(today.y, today.m, 1, school.timezone);
@@ -352,5 +364,5 @@ function exportJobs() {
 
 module.exports = {
     createExportJobs, exportJobs, exportDirectory, parseTermEnds, formatTermEnds, localDay, zonedMidnight, dueOccasions,
-    EXPIRY_HOURS, AUTO_EXPIRY_DAYS, DAILY_LIMIT, TERM_WINDOW_DAYS, DEFAULT_TERM_ENDS, ZIP_PASSWORD,
+    EXPIRY_HOURS, AUTO_EXPIRY_DAYS, DAILY_LIMIT, TERM_WINDOW_DAYS, RETRY_AFTER_HOURS, MAX_ATTEMPTS, DEFAULT_TERM_ENDS, ZIP_PASSWORD,
 };

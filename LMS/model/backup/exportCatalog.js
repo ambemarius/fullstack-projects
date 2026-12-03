@@ -23,6 +23,7 @@ const GLOBAL_TABLES = {
     platform_staff: 'skip',
     schema_migrations: 'skip',     // recorded in data/schema.json instead
     school_signup_requests: 'skip', // the request that created the school (holds a password hash)
+    sysdiagrams: 'skip',           // SQL Server Management Studio's database diagrams (created when someone opens them)
 };
 
 // Never exported: after a restore, everyone chooses a new password.

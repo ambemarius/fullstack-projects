@@ -109,6 +109,10 @@ test('CSV: UTF-8 mark, quoting, and formulas neutralised for spreadsheet program
     assert.equal(text.slice(1), 'Name,Note,Score\r\n"Ngo, Ada",\'=1+1,-3\r\n"Say ""hi""","line 1\nline 2",\r\n\'@cmd,\'+237 677,0\r\n');
 });
 
+test('catalog: SQL Server Management Studio diagrams are not school data', () => {
+    assert.equal(catalog.GLOBAL_TABLES.sysdiagrams, 'skip');
+});
+
 test('catalog: secret columns and file-like columns are recognised', () => {
     for (const name of ['password', 'password_hash', 'admin_password_hash', 'token_hash', 'csrf_hash', 'reset_token']) assert.ok(catalog.SECRET_COLUMN.test(name), name);
     for (const name of ['must_change_password', 'email', 'matricule', 'passmark']) assert.ok(!catalog.SECRET_COLUMN.test(name), name);
