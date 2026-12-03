@@ -23,6 +23,7 @@ const { sql, pool, poolConnect } = require('../../config/database');
 const { upsert } = require('../../config/sqlDialect');
 const { runWithSchool, runWithoutSchool } = require('../../utils/tenant');
 const { exportSchool, archiveName } = require('./schoolExport');
+const { readZipEntry } = require('../../utils/zipReader');
 
 const EXPIRY_HOURS = 24;
 const AUTO_EXPIRY_DAYS = 14;
@@ -260,20 +261,33 @@ function createExportJobs({ uploadDir, directory = exportDirectory(), now = () =
         }
     }
 
-    async function download({ schoolId, admin, id }) {
+    // format 'zip' (default): the whole archive, as a file to stream. format 'excel': only the workbook with every
+    // table as a sheet, read out of the archive (not offered for password-protected archives: that would hand out
+    // their contents unprotected, and the password is not kept).
+    async function download({ schoolId, admin, id, format = 'zip' }) {
         const exportId = Number(id);
         if (!Number.isSafeInteger(exportId) || exportId < 1) throw fail(404, 'Export not found.');
+        if (!['zip', 'excel'].includes(format)) throw fail(422, 'Choose the ZIP archive or the Excel workbook.');
         return runWithSchool(schoolId, async () => {
-            const row = (await query('SELECT id, status, file_key, file_name, expires_at FROM school_exports WHERE id = @id AND school_id = @s',
+            const row = (await query('SELECT id, status, encrypted, file_key, file_name, expires_at FROM school_exports WHERE id = @id AND school_id = @s',
                 { id: [sql.Int, exportId], s: [sql.Int, schoolId] })).recordset[0];
             if (!row) throw fail(404, 'Export not found.');
             const file = fileOf(row);
             if (row.status !== 'ready' || !file || new Date(row.expires_at) <= now() || !fs.existsSync(file)) {
                 throw fail(410, 'This archive is no longer available. Prepare a new export.');
             }
+            let workbook = null;
+            if (format === 'excel') {
+                if (row.encrypted) throw fail(409, 'This export is password-protected, so only the ZIP file can be downloaded. Open it with 7-Zip: the Excel workbook is in the spreadsheets folder.');
+                const entry = await readZipEntry(file, name => name.startsWith('spreadsheets/') && name.endsWith('_school_data.xlsx') && !name.slice(13).includes('/'));
+                if (!entry) throw fail(410, 'This archive has no Excel workbook. Prepare a new export.');
+                workbook = entry.data;
+            }
             await query(`UPDATE school_exports SET download_count = download_count + 1, last_downloaded_at = @now, last_downloaded_by = @by
                 WHERE id = @id AND school_id = @s`, { now: [sql.DateTime2, now()], by: [sql.Int, admin.id], id: [sql.Int, exportId], s: [sql.Int, schoolId] });
-            return { file, fileName: row.file_name || `KodoSchool_export_${exportId}.zip` };
+            const zipName = row.file_name || `KodoSchool_export_${exportId}.zip`;
+            if (workbook) return { data: workbook, fileName: (zipName.toLowerCase().endsWith('.zip') ? zipName.slice(0, -4) : zipName) + '.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+            return { file, fileName: zipName, contentType: 'application/zip' };
         });
     }
 

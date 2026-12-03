@@ -34,7 +34,11 @@
     if (!data.exports.length) { rows.innerHTML = '<tr><td colspan="8" class="muted">No exports yet.</td></tr>'; return; }
     rows.innerHTML = data.exports.map(e => {
       const action = e.status === 'ready'
-        ? `<button type="button" class="btn btn-sm" data-download="${esc(e.id)}">Download</button><br><span class="muted">until ${esc(when(e.expires_at))}</span>`
+        ? `<button type="button" class="btn btn-sm" data-download="${esc(e.id)}" data-format="zip" title="Everything: spreadsheets, exact data, documents and the offline page">Download ZIP</button> ` +
+          (e.encrypted
+            ? `<br><span class="muted">Password-protected: ZIP only</span>`
+            : `<button type="button" class="btn btn-sm btn-secondary" data-download="${esc(e.id)}" data-format="excel" title="One Excel workbook with every table as a sheet (no documents or photos)">Download Excel</button>`) +
+          `<br><span class="muted">until ${esc(when(e.expires_at))}</span>`
         : e.status === 'failed' ? `<span class="muted">${esc(e.error || '')}</span>` : '';
       const downloads = e.download_count ? `${esc(e.download_count)}<br><span class="muted">last ${esc(when(e.last_downloaded_at))}${e.last_downloaded_by_name ? ' by ' + esc(e.last_downloaded_by_name) : ''}</span>` : '0';
       return `<tr><td>${esc(when(e.created_at))}</td><td>${esc(e.requested_by_name || '')}</td><td>${esc(STATE[e.status] || e.status)}</td>` +
@@ -93,13 +97,14 @@
     button.textContent = 'Downloading…';
     try {
       const token = typeof getToken === 'function' ? getToken() : null;
-      const res = await fetch(`/api/v1/backups/${encodeURIComponent(button.dataset.download)}/download`, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      const excel = button.dataset.format === 'excel';
+      const res = await fetch(`/api/v1/backups/${encodeURIComponent(button.dataset.download)}/download${excel ? '?format=excel' : ''}`, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         if (typeof window.toast === 'function') window.toast(body.message || 'The file could not be downloaded.', 'error'); else alert(body.message || 'The file could not be downloaded.');
         return;
       }
-      const name = (/filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'KodoSchool_export.zip';
+      const name = (/filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || (excel ? 'KodoSchool_export.xlsx' : 'KodoSchool_export.zip');
       const url = URL.createObjectURL(await res.blob());
       const a = Object.assign(document.createElement('a'), { href: url, download: name });
       document.body.appendChild(a);
