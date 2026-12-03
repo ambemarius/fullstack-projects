@@ -1,7 +1,16 @@
 // Library and laboratory for the single application. Ported from model/identity/inventoryService.js:
 // validation, state machines and locking are unchanged; people come from req.actor.
-const { sql, pool, poolConnect } = require('../../config/database');
+//
+// SQL runs on SQL Server and PostgreSQL: no dbo. prefix, every alias with AS (camelCase ones quoted), CONCAT / CASE
+// instead of + (keeping NULL where a name or class is missing), quantities read as text with three decimals, dates
+// (due, expiry, needed, returnBy) formatted to YYYY-MM-DD in scoped() because the code compares them as text, the
+// latest event of a copy by MAX(id) instead of OUTER APPLY TOP(1), row locks written for each engine, times passed
+// from JS, searches with LOWER(…) LIKE, optional filters added only when chosen.
+// A copy's version (its latest event id, a BIGINT) is read as text: the SQL Server driver returns BIGINT as text
+// and the PostgreSQL one as a number, so both engines now give the same "0", "12"…
+const { sql, engine, pool, poolConnect } = require('../../config/database');
 const { getFeatureFlag } = require('../../config/environment');
+const { UPDLOCK, FOR_UPDATE } = require('../../config/sqlDialect');
 
 const fail = (statusCode, message) => Object.assign(new Error(message), { statusCode });
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Douala', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -40,9 +49,26 @@ const AREAS = {
 const STAFF_TYPES = ['admin', 'teacher', 'auxiliary'];
 const personName = (alias, typeCol, idCol) => `COALESCE(${alias}_ad.name, ${alias}_te.name, ${alias}_ax.name)`;
 const personJoins = (alias, typeCol, idCol) => `
- LEFT JOIN dbo.Admins ${alias}_ad ON ${typeCol}='admin' AND ${alias}_ad.id=${idCol}
- LEFT JOIN dbo.teachers ${alias}_te ON ${typeCol}='teacher' AND ${alias}_te.id=${idCol}
- LEFT JOIN dbo.auxiliary_staff ${alias}_ax ON ${typeCol}='auxiliary' AND ${alias}_ax.id=${idCol}`;
+ LEFT JOIN Admins ${alias}_ad ON ${typeCol}='admin' AND ${alias}_ad.id=${idCol}
+ LEFT JOIN teachers ${alias}_te ON ${typeCol}='teacher' AND ${alias}_te.id=${idCol}
+ LEFT JOIN auxiliary_staff ${alias}_ax ON ${typeCol}='auxiliary' AND ${alias}_ax.id=${idCol}`;
+
+// "Anglophone — Form1 (Normal)": the stream in brackets whenever there is one.
+const classLabel = c => `CONCAT(${c}section, ' — ', ${c}name, CASE WHEN ${c}stream IS NULL THEN '' ELSE CONCAT(' (', ${c}stream, ')') END)`;
+// Columns holding a DATE, returned as YYYY-MM-DD text.
+const DATE_KEYS = ['due', 'expiryDate', 'expiry', 'needed', 'returnBy'];
+function withIsoDates(row) {
+    if (!row || typeof row !== 'object') return row;
+    for (const key of DATE_KEYS) if (row[key] instanceof Date) row[key] = row[key].toISOString().slice(0, 10);
+    return row;
+}
+// A search typed by staff, matched anywhere and ignoring case; LIKE wildcards typed are matched literally ('!' escapes).
+const likePattern = search => '%' + search.toLowerCase().replace(/[!%_[]/g, ch => '!' + ch) + '%';
+// Locks the rows of one table of a SELECT: table hint on SQL Server; on PostgreSQL FOR UPDATE OF that table
+// (PostgreSQL cannot lock the nullable side of an outer join, and must not lock the joined event rows).
+const lockOf = alias => (engine === 'postgres' ? `FOR UPDATE OF ${alias}` : '');
+// A quantity read as text with three decimals; zero keeps its three decimals on both engines.
+const qty = expr => `CAST(COALESCE(${expr}, CAST(0 AS DECIMAL(38,3))) AS VARCHAR(30))`;
 
 async function defaultTransaction() {
     await poolConnect;
@@ -64,16 +90,19 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         allowed(actor, area);
         const tx = await beginTransaction();
         await tx.begin(operation ? sql.ISOLATION_LEVEL.SERIALIZABLE : sql.ISOLATION_LEVEL.REPEATABLE_READ);
-        const query = (statement, params = {}) => {
+        const query = async (statement, params = {}) => {
             const r = tx.request().input('school', sql.Int, actor.schoolId)
-                .input('actor_type', sql.NVarChar(20), actor.type).input('actor', sql.Int, actor.id);
+                .input('actor_type', sql.NVarChar(20), actor.type).input('actor', sql.Int, actor.id)
+                .input('yes', sql.Bit, true).input('no', sql.Bit, false);
             for (const [name, [type, value]] of Object.entries(params)) r.input(name, type, value);
-            return r.query(statement);
+            const result = await r.query(statement);
+            for (const set of result.recordsets || []) set.forEach(withIsoDates);
+            return result;
         };
         try {
             if (operation) {
                 if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(operation)) throw fail(422, 'Reopen the form before saving.');
-                await query('INSERT dbo.inventory_operations(school_id,actor_type,actor_id,operation_id) VALUES(@school,@actor_type,@actor,@op)', { op: [sql.UniqueIdentifier, operation] });
+                await query('INSERT INTO inventory_operations(school_id,actor_type,actor_id,operation_id) VALUES(@school,@actor_type,@actor,@op)', { op: [sql.UniqueIdentifier, operation] });
             }
             const result = await work(query);
             await tx.commit();
@@ -85,9 +114,17 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         }
     }
 
-    const latestEvent = `OUTER APPLY(SELECT TOP(1) * FROM dbo.library_events x WHERE x.school_id=c.school_id AND x.copy_id=c.id ORDER BY x.id DESC) e`;
-    const ACTIVE_STUDENT_LOANS = `SELECT COUNT(*) n FROM dbo.library_copies c ${latestEvent}
+    // The latest event of each copy (its current state): highest event id, as OUTER APPLY TOP(1) … ORDER BY id DESC was.
+    const latestEvent = `LEFT JOIN library_events e ON e.school_id=c.school_id
+        AND e.id=(SELECT MAX(x.id) FROM library_events x WHERE x.school_id=c.school_id AND x.copy_id=c.id)`;
+    const ACTIVE_STUDENT_LOANS = `SELECT COUNT(*) AS n FROM library_copies c ${latestEvent}
         WHERE c.school_id=@school AND e.action IN ('checkout','renew') AND e.pupil_id=@student`;
+    const STATUS_FILTERS = {
+        available: "AND (e.action IS NULL OR e.action IN ('return','repair'))",
+        loan: "AND e.action IN ('checkout','renew')",
+        overdue: "AND e.action IN ('checkout','renew') AND e.due_date<@today",
+        review: "AND e.action IN ('lost','damaged')",
+    };
 
     async function listLibrary(actor, filters = {}) {
         const search = text(filters.search ?? '', 120, true);
@@ -96,39 +133,38 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         const classId = filters.classId ? id(filters.classId) : null;
         const now = clock();
         return scoped(actor, 'library', async query => {
+            const searchSql = search ? `AND LOWER(CONCAT(c.title,' ',c.author,' ',c.accession,' ',c.isbn,' ',c.shelf,' ',p."firstName",' ',p."lastName",' ',p.matricule)) LIKE @pattern ESCAPE '!'` : '';
             const sets = (await query(`
-              SELECT TOP(301) c.id,c.accession,c.title,c.author,c.shelf,c.isbn,COALESCE(e.id,0) version,e.action,
-                CONVERT(char(10),e.due_date,23) due,e.pupil_id studentId,
-                COALESCE(p.firstName+' '+p.lastName+' · '+p.matricule, ${personName('b')}) borrower,
-                cl.section+' — '+cl.name borrowerClass
-              FROM dbo.library_copies c ${latestEvent}
-              LEFT JOIN dbo.students p ON p.school_id=c.school_id AND p.id=e.pupil_id
-              LEFT JOIN dbo.classes cl ON cl.id=p.currentClassLevel
+              SELECT c.id,c.accession,c.title,c.author,c.shelf,c.isbn,CAST(COALESCE(e.id,0) AS VARCHAR(20)) AS version,e.action,
+                e.due_date AS due,e.pupil_id AS "studentId",
+                CASE WHEN p.id IS NULL THEN ${personName('b')} ELSE CONCAT(p."firstName",' ',p."lastName",' · ',p.matricule) END AS borrower,
+                CASE WHEN cl.id IS NULL THEN NULL ELSE CONCAT(cl.section,' — ',cl.name) END AS "borrowerClass"
+              FROM library_copies c ${latestEvent}
+              LEFT JOIN students p ON p.school_id=c.school_id AND p.id=e.pupil_id
+              LEFT JOIN classes cl ON cl.id=p."currentClassLevel"
               ${personJoins('b', 'e.staff_type', 'e.staff_id')}
               WHERE c.school_id=@school
-                AND (@search='' OR CHARINDEX(@search,CONCAT(c.title,' ',c.author,' ',c.accession,' ',c.isbn,' ',c.shelf,' ',p.firstName,' ',p.lastName,' ',p.matricule))>0)
-                AND (@status='' OR (@status='available' AND (e.action IS NULL OR e.action IN ('return','repair')))
-                     OR (@status='loan' AND e.action IN ('checkout','renew'))
-                     OR (@status='overdue' AND e.action IN ('checkout','renew') AND e.due_date<@today)
-                     OR (@status='review' AND e.action IN ('lost','damaged')))
-                AND (@class IS NULL OR p.currentClassLevel=@class)
-              ORDER BY CASE WHEN e.action IN ('checkout','renew') AND e.due_date<@today THEN 0 ELSE 1 END, c.title, c.accession;
-              SELECT COUNT(*) total,
-                SUM(CASE WHEN e.action IN ('checkout','renew') THEN 1 ELSE 0 END) onLoan,
-                SUM(CASE WHEN e.action IN ('checkout','renew') AND e.due_date<@today THEN 1 ELSE 0 END) overdue,
-                SUM(CASE WHEN e.action IN ('lost','damaged') THEN 1 ELSE 0 END) review
-              FROM dbo.library_copies c ${latestEvent} WHERE c.school_id=@school;
-              SELECT id,firstName+' '+lastName+' · '+matricule label FROM dbo.students WHERE school_id=@school AND isWithdrawn=0 ORDER BY lastName,firstName;
-              SELECT 'teacher:'+CONVERT(varchar(12),id) id,name+' (teacher)' label FROM dbo.teachers WHERE school_id=@school AND status='active'
-              UNION ALL SELECT 'auxiliary:'+CONVERT(varchar(12),id),name+' ('+role+')' FROM dbo.auxiliary_staff WHERE school_id=@school AND status='active'
-              UNION ALL SELECT 'admin:'+CONVERT(varchar(12),id),name+' (administrator)' FROM dbo.Admins WHERE school_id=@school AND LOWER(LTRIM(RTRIM(role)))='admin'
+                ${searchSql}
+                ${STATUS_FILTERS[status] || ''}
+                AND (@class IS NULL OR p."currentClassLevel"=@class)
+              ORDER BY CASE WHEN e.action IN ('checkout','renew') AND e.due_date<@today THEN 0 ELSE 1 END, c.title, c.accession
+              OFFSET 0 ROWS FETCH NEXT 301 ROWS ONLY;
+              SELECT COUNT(*) AS total,
+                SUM(CASE WHEN e.action IN ('checkout','renew') THEN 1 ELSE 0 END) AS "onLoan",
+                SUM(CASE WHEN e.action IN ('checkout','renew') AND e.due_date<@today THEN 1 ELSE 0 END) AS overdue,
+                SUM(CASE WHEN e.action IN ('lost','damaged') THEN 1 ELSE 0 END) AS review
+              FROM library_copies c ${latestEvent} WHERE c.school_id=@school;
+              SELECT id,CONCAT("firstName",' ',"lastName",' · ',matricule) AS label FROM students WHERE school_id=@school AND "isWithdrawn"=@no ORDER BY "lastName","firstName";
+              SELECT CONCAT('teacher:',id) AS id,CONCAT(name,' (teacher)') AS label FROM teachers WHERE school_id=@school AND status='active'
+              UNION ALL SELECT CONCAT('auxiliary:',id),CONCAT(name,' (',role,')') FROM auxiliary_staff WHERE school_id=@school AND status='active'
+              UNION ALL SELECT CONCAT('admin:',id),CONCAT(name,' (administrator)') FROM Admins WHERE school_id=@school AND LOWER(LTRIM(RTRIM(role)))='admin'
               ORDER BY label;
-              SELECT id,section+' — '+name+COALESCE(' ('+stream+')','') label FROM dbo.classes WHERE school_id=@school ORDER BY section,rank,name;
-              SELECT TOP(30) c.accession,c.title,e.action,e.occurred_at occurredAt,${personName('ed')} editor
-              FROM dbo.library_events e JOIN dbo.library_copies c ON c.school_id=e.school_id AND c.id=e.copy_id
+              SELECT id,${classLabel('')} AS label FROM classes WHERE school_id=@school ORDER BY section,rank,name;
+              SELECT c.accession,c.title,e.action,e.occurred_at AS "occurredAt",${personName('ed')} AS editor
+              FROM library_events e JOIN library_copies c ON c.school_id=e.school_id AND c.id=e.copy_id
               ${personJoins('ed', 'e.actor_type', 'e.actor_id')}
-              WHERE e.school_id=@school ORDER BY e.id DESC;`,
-            { search: [sql.NVarChar(120), search], status: [sql.VarChar(10), status], class: [sql.Int, classId], today: [sql.Date, now] })).recordsets;
+              WHERE e.school_id=@school ORDER BY e.id DESC OFFSET 0 ROWS FETCH NEXT 30 ROWS ONLY;`,
+            { pattern: [sql.NVarChar(400), likePattern(search)], class: [sql.Int, classId], today: [sql.Date, now] })).recordsets;
             const totals = sets[1][0] || {};
             return {
                 copies: sets[0].slice(0, 300), moreCopies: sets[0].length > 300,
@@ -143,39 +179,41 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         const teacher = area === 'requests';
         const now = clock();
         const subject = filters.subject ? choice(filters.subject, LAB_SUBJECTS) : '';
+        const subjectSql = subject ? 'AND i.category=@subject' : '';
         return scoped(actor, area, async query => {
-            const sets = (await query(`SELECT i.id,i.name,i.category subject,i.kind,i.unit,i.location,i.batch,i.hazard,CONVERT(varchar(30),i.minimum) minimum,
-                CONVERT(char(10),i.expiry,23) expiryDate,i.restricted,CONVERT(varchar(30),COALESCE(b.balance,0)) available,
-                CONVERT(varchar(30),COALESCE(o.out_qty,0)) onLoan
-              FROM dbo.lab_items i
-              OUTER APPLY(SELECT SUM(delta) balance FROM dbo.lab_movements m WHERE m.school_id=i.school_id AND m.item_id=i.id) b
-              OUTER APPLY(SELECT SUM(r.quantity-COALESCE(r.returned_qty,0)-COALESCE(r.damaged_qty,0)-COALESCE(r.missing_qty,0)) out_qty
-                FROM dbo.lab_requests r WHERE r.school_id=i.school_id AND r.item_id=i.id AND r.status='issued' AND i.kind='equipment') o
-              WHERE i.school_id=@school AND (@subject='' OR i.category=@subject)
-                ${teacher ? 'AND i.restricted=0 AND (i.expiry IS NULL OR i.expiry>=@today)' : ''}
+            const sets = (await query(`SELECT i.id,i.name,i.category AS subject,i.kind,i.unit,i.location,i.batch,i.hazard,CAST(i.minimum AS VARCHAR(30)) AS minimum,
+                i.expiry AS "expiryDate",i.restricted,${qty('b.balance')} AS available,
+                ${qty('o.out_qty')} AS "onLoan"
+              FROM lab_items i
+              LEFT JOIN (SELECT m.item_id, SUM(m.delta) AS balance FROM lab_movements m WHERE m.school_id=@school GROUP BY m.item_id) b ON b.item_id=i.id
+              LEFT JOIN (SELECT r.item_id, SUM(r.quantity-COALESCE(r.returned_qty,0)-COALESCE(r.damaged_qty,0)-COALESCE(r.missing_qty,0)) AS out_qty
+                FROM lab_requests r WHERE r.school_id=@school AND r.status='issued' GROUP BY r.item_id) o ON o.item_id=i.id AND i.kind='equipment'
+              WHERE i.school_id=@school ${subjectSql}
+                ${teacher ? 'AND i.restricted=@no AND (i.expiry IS NULL OR i.expiry>=@today)' : ''}
               ORDER BY i.category, i.name;
-              SELECT TOP(300) r.id,r.status,CONVERT(varchar(30),r.quantity) quantity,r.purpose,CONVERT(char(10),r.needed_on,23) needed,
-                CONVERT(char(10),r.return_by,23) returnBy,CONVERT(varchar(30),r.returned_qty) returnedQty,CONVERT(varchar(30),r.damaged_qty) damagedQty,
-                CONVERT(varchar(30),r.missing_qty) missingQty,r.closed_at closedAt,r.close_note closeNote,
-                i.name,i.unit,i.kind,i.category subject,i.hazard,cl.section+' — '+cl.name+COALESCE(' ('+cl.stream+')','') className,${personName('rq')} requester
-              FROM dbo.lab_requests r JOIN dbo.lab_items i ON i.school_id=r.school_id AND i.id=r.item_id
-              LEFT JOIN dbo.classes cl ON cl.id=r.class_id
+              SELECT r.id,r.status,CAST(r.quantity AS VARCHAR(30)) AS quantity,r.purpose,r.needed_on AS needed,
+                r.return_by AS "returnBy",CAST(r.returned_qty AS VARCHAR(30)) AS "returnedQty",CAST(r.damaged_qty AS VARCHAR(30)) AS "damagedQty",
+                CAST(r.missing_qty AS VARCHAR(30)) AS "missingQty",r.closed_at AS "closedAt",r.close_note AS "closeNote",
+                i.name,i.unit,i.kind,i.category AS subject,i.hazard,CASE WHEN cl.id IS NULL THEN NULL ELSE ${classLabel('cl.')} END AS "className",${personName('rq')} AS requester
+              FROM lab_requests r JOIN lab_items i ON i.school_id=r.school_id AND i.id=r.item_id
+              LEFT JOIN classes cl ON cl.id=r.class_id
               ${personJoins('rq', 'r.requested_by_type', 'r.requested_by_id')}
-              WHERE r.school_id=@school AND (@subject='' OR i.category=@subject)
+              WHERE r.school_id=@school ${subjectSql}
                 ${teacher ? 'AND r.requested_by_type=@actor_type AND r.requested_by_id=@actor' : ''}
               ORDER BY CASE WHEN r.status='issued' AND r.return_by<@today THEN 0 WHEN r.status='pending' THEN 1 WHEN r.status='approved' THEN 2 WHEN r.status='issued' THEN 3 ELSE 4 END,
-                r.needed_on, r.id DESC;
-              SELECT TOP(50) i.name,i.unit,m.action,CONVERT(varchar(30),m.delta) delta,m.request_id requestId,m.note,m.occurred_at occurredAt,${personName('ed')} editor
-              FROM dbo.lab_movements m JOIN dbo.lab_items i ON i.school_id=m.school_id AND i.id=m.item_id
+                r.needed_on, r.id DESC
+              OFFSET 0 ROWS FETCH NEXT 300 ROWS ONLY;
+              SELECT i.name,i.unit,m.action,CAST(m.delta AS VARCHAR(30)) AS delta,m.request_id AS "requestId",m.note,m.occurred_at AS "occurredAt",${personName('ed')} AS editor
+              FROM lab_movements m JOIN lab_items i ON i.school_id=m.school_id AND i.id=m.item_id
               ${personJoins('ed', 'm.actor_type', 'm.actor_id')}
-              WHERE m.school_id=@school AND (@subject='' OR i.category=@subject) ${teacher ? 'AND 1=0' : ''} ORDER BY m.id DESC;
-              SELECT i.category subject,COUNT(*) requests,
-                SUM(CASE WHEN i.kind='equipment' THEN COALESCE(r.damaged_qty,0)+COALESCE(r.missing_qty,0) ELSE 0 END) equipmentLost
-              FROM dbo.lab_requests r JOIN dbo.lab_items i ON i.school_id=r.school_id AND i.id=r.item_id
+              WHERE m.school_id=@school ${subjectSql} ${teacher ? 'AND 1=0' : ''} ORDER BY m.id DESC OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY;
+              SELECT i.category AS subject,COUNT(*) AS requests,
+                SUM(CASE WHEN i.kind='equipment' THEN COALESCE(r.damaged_qty,0)+COALESCE(r.missing_qty,0) ELSE 0 END) AS "equipmentLost"
+              FROM lab_requests r JOIN lab_items i ON i.school_id=r.school_id AND i.id=r.item_id
               WHERE r.school_id=@school AND r.status IN ('issued','returned','damaged','consumed') AND r.needed_on>=@since ${teacher ? 'AND 1=0' : ''}
               GROUP BY i.category ORDER BY i.category;
-              SELECT DISTINCT c.id,c.section+' — '+c.name+COALESCE(' ('+c.stream+')','') label
-              FROM dbo.timetables t JOIN dbo.classes c ON c.id=t.class_id JOIN dbo.academic_years y ON y.id=t.academic_year_id AND y.isCurrent=1
+              SELECT DISTINCT c.id,${classLabel('c.')} AS label
+              FROM timetables t JOIN classes c ON c.id=t.class_id JOIN academic_years y ON y.id=t.academic_year_id AND y."isCurrent"=@yes
               WHERE t.school_id=@school ${teacher ? 'AND t.teacher_id=@actor' : 'AND 1=0'} ORDER BY label;`,
             { today: [sql.Date, now], since: [sql.Date, addDays(now, -90)], subject: [sql.NVarChar(20), subject] })).recordsets;
             const soon = addDays(now, 30);
@@ -201,14 +239,14 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
 
     async function library(query, b, now) {
         if (b.action === 'add') {
-            return query('INSERT dbo.library_copies(school_id,accession,title,author,shelf,isbn) VALUES(@school,@acc,@title,@author,@shelf,@isbn)', {
+            return query('INSERT INTO library_copies(school_id,accession,title,author,shelf,isbn) VALUES(@school,@acc,@title,@author,@shelf,@isbn)', {
                 acc: [sql.NVarChar(60), text(b.accession, 60)], title: [sql.NVarChar(160), text(b.title, 160)], author: [sql.NVarChar(120), text(b.author, 120)],
                 shelf: [sql.NVarChar(80), text(b.shelf, 80)], isbn: [sql.NVarChar(30), text(b.isbn || '', 30, true) || null],
             });
         }
         const copy = [sql.Int, id(b.copy)];
-        const state = (await query(`SELECT c.id,COALESCE(e.id,0) version,e.action,e.pupil_id,e.staff_type,e.staff_id,CONVERT(char(10),e.due_date,23) due
-            FROM dbo.library_copies c WITH(UPDLOCK) ${latestEvent} WHERE c.school_id=@school AND c.id=@copy`, { copy })).recordset[0];
+        const state = (await query(`SELECT c.id,CAST(COALESCE(e.id,0) AS VARCHAR(20)) AS version,e.action,e.pupil_id,e.staff_type,e.staff_id,e.due_date AS due
+            FROM library_copies c ${UPDLOCK} ${latestEvent} WHERE c.school_id=@school AND c.id=@copy ${lockOf('c')}`, { copy })).recordset[0];
         if (!state) throw fail(404, 'Copy not found.');
         if (!/^(0|[1-9]\d*)$/.test(String(b.version)) || String(state.version) !== String(b.version)) throw fail(409, 'This copy changed. Reopen its latest record.');
         const loan = ['checkout', 'renew'].includes(state.action), unavailable = ['lost', 'damaged'].includes(state.action);
@@ -220,15 +258,15 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
             if (!match) throw fail(422, 'Choose a borrower.');
             const borrower = id(match[2]);
             if (match[1] === 'student') {
-                if (!(await query('SELECT id FROM dbo.students WHERE id=@b AND school_id=@school AND isWithdrawn=0', { b: [sql.Int, borrower] })).recordset.length) throw fail(404, 'Borrower not found.');
+                if (!(await query('SELECT id FROM students WHERE id=@b AND school_id=@school AND "isWithdrawn"=@no', { b: [sql.Int, borrower] })).recordset.length) throw fail(404, 'Borrower not found.');
                 const limit = loanLimit();
                 const active = (await query(ACTIVE_STUDENT_LOANS, { student: [sql.Int, borrower] })).recordset[0].n;
                 if (limit > 0 && active >= limit) throw fail(409, `This student already has ${active} book(s) on loan (limit ${limit}). Return one first.`);
                 student = borrower; staffType = null; staff = null;
             } else {
-                const eligible = { admin: "SELECT id FROM dbo.Admins WHERE id=@b AND school_id=@school AND LOWER(LTRIM(RTRIM(role)))='admin'",
-                    teacher: "SELECT id FROM dbo.teachers WHERE id=@b AND school_id=@school AND status='active'",
-                    auxiliary: "SELECT id FROM dbo.auxiliary_staff WHERE id=@b AND school_id=@school AND status='active'" }[match[1]];
+                const eligible = { admin: "SELECT id FROM Admins WHERE id=@b AND school_id=@school AND LOWER(LTRIM(RTRIM(role)))='admin'",
+                    teacher: "SELECT id FROM teachers WHERE id=@b AND school_id=@school AND status='active'",
+                    auxiliary: "SELECT id FROM auxiliary_staff WHERE id=@b AND school_id=@school AND status='active'" }[match[1]];
                 if (!(await query(eligible, { b: [sql.Int, borrower] })).recordset.length) throw fail(404, 'Borrower not found.');
                 student = null; staffType = match[1]; staff = borrower;
             }
@@ -242,7 +280,7 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         case 'repair': if (!unavailable) throw fail(409, 'This copy is already in circulation.'); student = null; staffType = null; staff = null; break;
         default: throw fail(422, 'Unknown library action.');
         }
-        return query(`INSERT dbo.library_events(school_id,copy_id,action,pupil_id,staff_type,staff_id,due_date,actor_type,actor_id)
+        return query(`INSERT INTO library_events(school_id,copy_id,action,pupil_id,staff_type,staff_id,due_date,actor_type,actor_id)
             VALUES(@school,@copy,@action,@p,@st,@s,@due,@actor_type,@actor)`,
         { copy, action: [sql.VarChar(12), b.action], p: [sql.Int, student], st: [sql.NVarChar(20), staffType], s: [sql.Int, staff], due: [sql.Date, due] });
     }
@@ -258,13 +296,13 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
     async function lab(query, area, b, now) {
         const teacher = area === 'requests';
         if (teacher !== (b.action === 'request')) throw fail(403, 'Access denied');
-        const move = (item, action, delta, requestId = null, note = null) => query(`INSERT dbo.lab_movements(school_id,item_id,request_id,action,delta,note,actor_type,actor_id)
+        const move = (item, action, delta, requestId = null, note = null) => query(`INSERT INTO lab_movements(school_id,item_id,request_id,action,delta,note,actor_type,actor_id)
             VALUES(@school,@item,@rid,@action,@delta,@note,@actor_type,@actor)`,
         { item, rid: [sql.Int, requestId], action: [sql.VarChar(12), action], delta: [sql.Decimal(12, 3), delta], note: [sql.NVarChar(200), note] });
 
         if (b.action === 'add') {
             const kind = choice(b.kind, ['equipment', 'consumable', 'reagent']);
-            return query(`INSERT dbo.lab_items(school_id,name,category,kind,unit,location,batch,minimum,expiry,restricted,hazard)
+            return query(`INSERT INTO lab_items(school_id,name,category,kind,unit,location,batch,minimum,expiry,restricted,hazard)
             VALUES(@school,@name,@category,@kind,@unit,@location,@batch,@min,@expiry,@restricted,@hazard)`, {
                 name: [sql.NVarChar(120), text(b.name, 120)], category: [sql.NVarChar(60), choice(b.subject, LAB_SUBJECTS)], kind: [sql.VarChar(12), kind],
                 unit: [sql.NVarChar(30), text(b.unit, 30)], location: [sql.NVarChar(80), text(b.location, 80)], batch: [sql.NVarChar(60), text(b.batch || '', 60, true)],
@@ -275,16 +313,17 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
 
         let request = null;
         if (!['receive', 'request', 'adjust', 'dispose'].includes(b.action)) {
-            request = (await query('SELECT * FROM dbo.lab_requests WITH(UPDLOCK) WHERE school_id=@school AND id=@id', { id: [sql.Int, id(b.request)] })).recordset[0];
+            request = (await query(`SELECT * FROM lab_requests ${UPDLOCK} WHERE school_id=@school AND id=@id ${FOR_UPDATE}`, { id: [sql.Int, id(b.request)] })).recordset[0];
             if (!request) throw fail(404, 'Request not found.');
         }
         const item = [sql.Int, request ? request.item_id : id(b.item)];
-        const stock = (await query(`SELECT i.name,i.kind,i.restricted,CONVERT(char(10),i.expiry,23) expiry,
-            (SELECT COALESCE(SUM(delta),0) FROM dbo.lab_movements m WHERE m.school_id=i.school_id AND m.item_id=i.id) balance
-            FROM dbo.lab_items i WITH(UPDLOCK) WHERE i.school_id=@school AND i.id=@item`, { item })).recordset[0];
+        const stock = (await query(`SELECT i.name,i.kind,i.restricted,i.expiry,
+            (SELECT COALESCE(SUM(delta),0) FROM lab_movements m WHERE m.school_id=i.school_id AND m.item_id=i.id) AS balance
+            FROM lab_items i ${UPDLOCK} WHERE i.school_id=@school AND i.id=@item ${lockOf('i')}`, { item })).recordset[0];
         if (!stock || (teacher && stock.restricted)) throw fail(404, 'Item not found.');
         const equipment = stock.kind === 'equipment';
         const balance = Number(stock.balance);
+        const now_ = [sql.DateTime2, new Date()];
 
         // Stock-take: record the physical count; the difference becomes an adjustment.
         if (b.action === 'adjust') {
@@ -296,10 +335,10 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         }
         // Disposal: expired, broken or contaminated stock leaves the inventory with a reason.
         if (b.action === 'dispose') {
-            const qty = number(b.quantity);
-            if (qty <= 0 || (equipment && !Number.isInteger(qty))) throw fail(422, 'Enter a positive quantity. Equipment uses whole units.');
-            if (qty > balance) throw fail(409, 'You cannot dispose of more than the recorded stock.');
-            return move(item, 'dispose', -qty, null, text(b.reason, 200));
+            const qtyOut = number(b.quantity);
+            if (qtyOut <= 0 || (equipment && !Number.isInteger(qtyOut))) throw fail(422, 'Enter a positive quantity. Equipment uses whole units.');
+            if (qtyOut > balance) throw fail(409, 'You cannot dispose of more than the recorded stock.');
+            return move(item, 'dispose', -qtyOut, null, text(b.reason, 200));
         }
 
         const quantity = request ? Number(request.quantity) : number(b.quantity);
@@ -316,14 +355,14 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
                 returnBy = date(b.returnBy || '');
                 if (returnBy < needed) throw fail(422, 'The return date must be on or after the practical date.');
                 if (returnBy > addDays(needed, 30)) throw fail(422, 'Equipment can be kept at most 30 days after the practical.');
-                const overdue = (await query(`SELECT COUNT(*) n FROM dbo.lab_requests r JOIN dbo.lab_items i ON i.school_id=r.school_id AND i.id=r.item_id
+                const overdue = (await query(`SELECT COUNT(*) AS n FROM lab_requests r JOIN lab_items i ON i.school_id=r.school_id AND i.id=r.item_id
                     WHERE r.school_id=@school AND r.requested_by_type=@actor_type AND r.requested_by_id=@actor
                       AND r.status='issued' AND i.kind='equipment' AND r.return_by<@today`, { today: [sql.Date, now] })).recordset[0].n;
                 if (overdue > 0) throw fail(409, `You have ${overdue} equipment request(s) past their return date. Return that equipment to the laboratory before requesting more.`);
             }
             const classId = b.classId ? id(b.classId) : null;
-            if (classId && !(await query('SELECT id FROM dbo.classes WHERE school_id=@school AND id=@class', { class: [sql.Int, classId] })).recordset.length) throw fail(404, 'Class not found.');
-            return query(`INSERT dbo.lab_requests(school_id,item_id,requested_by_type,requested_by_id,quantity,purpose,needed_on,return_by,class_id)
+            if (classId && !(await query('SELECT id FROM classes WHERE school_id=@school AND id=@class', { class: [sql.Int, classId] })).recordset.length) throw fail(404, 'Class not found.');
+            return query(`INSERT INTO lab_requests(school_id,item_id,requested_by_type,requested_by_id,quantity,purpose,needed_on,return_by,class_id)
                 VALUES(@school,@item,@actor_type,@actor,@qty,@purpose,@needed,@returnBy,@class)`, {
                 item, qty: [sql.Decimal(12, 3), quantity], purpose: [sql.NVarChar(200), text(b.purpose, 200)], needed: [sql.Date, needed],
                 returnBy: [sql.Date, returnBy], class: [sql.Int, classId],
@@ -331,8 +370,8 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         }
 
         const rid = request.id;
-        const setStatus = (status, extra = '') => query(`UPDATE dbo.lab_requests SET status=@status${extra} WHERE school_id=@school AND id=@id`,
-            { status: [sql.VarChar(12), status], id: [sql.Int, rid], note: [sql.NVarChar(200), text(b.note || '', 200, true) || null] });
+        const setStatus = (status, extra = '') => query(`UPDATE lab_requests SET status=@status${extra} WHERE school_id=@school AND id=@id`,
+            { status: [sql.VarChar(12), status], id: [sql.Int, rid], note: [sql.NVarChar(200), text(b.note || '', 200, true) || null], now: now_ });
 
         switch (b.action) {
         case 'approve':
@@ -341,7 +380,7 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
             return move(item, 'approve', 0, rid);
         case 'decline':
             if (request.status !== 'pending') throw fail(409, 'Only pending requests can be declined.');
-            await setStatus('declined', ', close_note=@note, closed_at=SYSUTCDATETIME()');
+            await setStatus('declined', ', close_note=@note, closed_at=@now');
             return move(item, 'decline', 0, rid, text(b.note || '', 200, true) || null);
         case 'issue':
             if (request.status !== 'approved') throw fail(409, 'Approve the request before issuing it.');
@@ -362,11 +401,11 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
             if ((damaged || missing) && !String(b.note || '').trim()) throw fail(422, 'Describe what happened to the damaged or missing units.');
             const closes = total === outstanding;
             const anyLoss = damaged > 0 || missing > 0 || Number(request.damaged_qty || 0) > 0 || Number(request.missing_qty || 0) > 0;
-            await query(`UPDATE dbo.lab_requests SET returned_qty=COALESCE(returned_qty,0)+@good, damaged_qty=COALESCE(damaged_qty,0)+@damaged,
+            await query(`UPDATE lab_requests SET returned_qty=COALESCE(returned_qty,0)+@good, damaged_qty=COALESCE(damaged_qty,0)+@damaged,
                 missing_qty=COALESCE(missing_qty,0)+@missing, close_note=COALESCE(@note, close_note)
-                ${closes ? ', status=@status, closed_at=SYSUTCDATETIME()' : ''} WHERE school_id=@school AND id=@id`, {
+                ${closes ? ', status=@status, closed_at=@now' : ''} WHERE school_id=@school AND id=@id`, {
                 good: [sql.Decimal(12, 3), good], damaged: [sql.Decimal(12, 3), damaged], missing: [sql.Decimal(12, 3), missing],
-                note: [sql.NVarChar(200), text(b.note || '', 200, true) || null], status: [sql.VarChar(12), anyLoss ? 'damaged' : 'returned'], id: [sql.Int, rid],
+                note: [sql.NVarChar(200), text(b.note || '', 200, true) || null], status: [sql.VarChar(12), anyLoss ? 'damaged' : 'returned'], id: [sql.Int, rid], now: now_,
             });
             if (good) await move(item, 'return', good, rid);
             if (damaged) await move(item, 'damage', 0, rid, `${damaged} damaged: ${text(b.note, 200)}`.slice(0, 200));
@@ -379,8 +418,8 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
             if (request.status !== 'issued') throw fail(409, 'Only issued requests can be closed.');
             const unused = count(b.unused, false, 'Unused quantity');
             if (unused > quantity) throw fail(422, `Unused quantity cannot exceed the ${quantity} issued.`);
-            await query(`UPDATE dbo.lab_requests SET status='consumed', returned_qty=@unused, closed_at=SYSUTCDATETIME(), close_note=@note
-                WHERE school_id=@school AND id=@id`, { unused: [sql.Decimal(12, 3), unused], note: [sql.NVarChar(200), text(b.note || '', 200, true) || null], id: [sql.Int, rid] });
+            await query(`UPDATE lab_requests SET status='consumed', returned_qty=@unused, closed_at=@now, close_note=@note
+                WHERE school_id=@school AND id=@id`, { unused: [sql.Decimal(12, 3), unused], note: [sql.NVarChar(200), text(b.note || '', 200, true) || null], id: [sql.Int, rid], now: now_ });
             return move(item, 'consume', unused, rid, `${Number((quantity - unused).toFixed(3))} used`);
         }
         default:
@@ -399,10 +438,11 @@ function createInventoryService({ beginTransaction = defaultTransaction, clock =
         await poolConnect;
         const now = clock();
         const rows = (await pool.request().input('school', sql.Int, schoolId).input('student', sql.Int, studentId).input('today', sql.Date, now)
-            .query(`SELECT c.title,c.author,c.accession,CONVERT(char(10),e.due_date,23) due,
-                      CAST(CASE WHEN e.due_date<@today THEN 1 ELSE 0 END AS bit) overdue
-                    FROM dbo.library_copies c ${latestEvent}
-                    WHERE c.school_id=@school AND e.action IN ('checkout','renew') AND e.pupil_id=@student ORDER BY e.due_date`)).recordset;
+            .query(`SELECT c.title,c.author,c.accession,e.due_date AS due,
+                      CASE WHEN e.due_date<@today THEN 1 ELSE 0 END AS overdue
+                    FROM library_copies c ${latestEvent}
+                    WHERE c.school_id=@school AND e.action IN ('checkout','renew') AND e.pupil_id=@student ORDER BY e.due_date`)).recordset
+            .map(r => ({ ...withIsoDates(r), overdue: Boolean(r.overdue) }));
         return { loans: rows, limit: loanLimit(), today: now };
     }
 

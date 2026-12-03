@@ -89,6 +89,10 @@ offers the same API as `mssql` (`sql.Int`, `pool.request().input(...).query(...)
   207 missing column.
 - **Results** come back as mssql gave them: `NUMERIC`, `BIGINT` and `count(*)` as numbers, `DATE` as a
   `Date` at UTC midnight, `BOOLEAN` as `true`/`false`.
+- **One difference: a `BIGINT` column** (`library_events.id`, `lab_movements.id`, audit ids, finance amounts)
+  comes back as **text** from the SQL Server driver but as a **number** from the PostgreSQL one (`count(*)` is a
+  number on both). Where the value is shown or compared, read it as text on both engines with
+  `CAST(… AS VARCHAR(n))`, as finance amounts and library copy versions do.
 
 ### Converting a module: SQL that runs on both engines
 

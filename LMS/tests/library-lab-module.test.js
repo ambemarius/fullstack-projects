@@ -46,33 +46,34 @@ test('areas are limited to their duty: librarians lend, lab attendants manage st
     await assert.rejects(service.listLab(admin, 'requests'), { statusCode: 403 });
     assert.equal(log.length, 4);
     const teacherList = log[3].statements[0];
-    assert.match(teacherList.statement, /i\.restricted=0/);
+    // restricted compared with the sql.Bit input @no (false), so the SQL runs on SQL Server and PostgreSQL.
+    assert.match(teacherList.statement, /i\.restricted=@no/);
     assert.match(teacherList.statement, /r\.requested_by_type=@actor_type AND r\.requested_by_id=@actor/);
 });
 
 test('checkout enforces the student loan limit, a valid borrower, a version check and a future due date', async () => {
     let active = 2, version = 0;
     const { log, beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('INSERT dbo.inventory_operations')) return { recordset: [] };
-        if (statement.includes('WITH(UPDLOCK)')) return { recordset: [{ id: 3, version, action: null, pupil_id: null, staff_type: null, staff_id: null, due: null }] };
-        if (statement.includes('FROM dbo.students WHERE id=@b')) return { recordset: [{ id: 40 }] };
-        if (statement.includes("SELECT id FROM dbo.teachers WHERE id=@b")) return { recordset: [{ id: 7 }] };
-        if (statement.includes('SELECT COUNT(*) n FROM dbo.library_copies')) return { recordset: [{ n: active }] };
-        if (statement.includes('INSERT dbo.library_events')) return { recordset: [] };
+        if (statement.includes('INSERT INTO inventory_operations')) return { recordset: [] };
+        if (statement.includes('WITH (UPDLOCK)')) return { recordset: [{ id: 3, version, action: null, pupil_id: null, staff_type: null, staff_id: null, due: null }] };
+        if (statement.includes('FROM students WHERE id=@b')) return { recordset: [{ id: 40 }] };
+        if (statement.includes("SELECT id FROM teachers WHERE id=@b")) return { recordset: [{ id: 7 }] };
+        if (statement.includes('SELECT COUNT(*) AS n FROM library_copies')) return { recordset: [{ n: active }] };
+        if (statement.includes('INSERT INTO library_events')) return { recordset: [] };
         throw new Error('unexpected ' + statement);
     });
     const service = createInventoryService({ beginTransaction, clock: () => TODAY, loanLimit: () => 3 });
     const checkout = over => service.save(librarian, 'library', { operation: op(), action: 'checkout', copy: '3', version: '0', borrower: 'student:40', due: '2026-11-30', ...over });
 
     await checkout();
-    const event = log[0].statements.find(s => s.statement.includes('INSERT dbo.library_events'));
+    const event = log[0].statements.find(s => s.statement.includes('INSERT INTO library_events'));
     assert.deepEqual([event.params.p, event.params.st, event.params.s, event.params.actor_type, event.params.actor], [40, null, null, 'auxiliary', 5]);
 
     active = 3;
     await assert.rejects(checkout(), { statusCode: 409, message: /limit 3/ });
     active = 0;
     await checkout({ borrower: 'teacher:7' });
-    const staffEvent = log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.library_events'));
+    const staffEvent = log.at(-1).statements.find(s => s.statement.includes('INSERT INTO library_events'));
     assert.deepEqual([staffEvent.params.p, staffEvent.params.st, staffEvent.params.s], [null, 'teacher', 7]);
     await assert.rejects(checkout({ borrower: 'parent:4' }), { statusCode: 422 });
     await assert.rejects(checkout({ due: '2026-11-01' }), { statusCode: 422, message: /later due date/ });
@@ -84,10 +85,10 @@ test('checkout enforces the student loan limit, a valid borrower, a version chec
 test('lab requests follow pending → approved → issued and cannot overdraw stock', async () => {
     let request = { id: 11, item_id: 2, quantity: 5, status: 'pending' }, balance = 3;
     const { log, beginTransaction } = fakeTransactions(statement => {
-        if (statement.includes('INSERT dbo.inventory_operations')) return { recordset: [] };
-        if (statement.includes('FROM dbo.lab_requests WITH(UPDLOCK)')) return { recordset: [request] };
-        if (statement.includes('FROM dbo.lab_items i WITH(UPDLOCK)')) return { recordset: [{ kind: 'consumable', restricted: false, expiry: null, balance }] };
-        if (statement.includes('UPDATE dbo.lab_requests') || statement.includes('INSERT dbo.lab_movements') || statement.includes('INSERT dbo.lab_requests')) return { recordset: [] };
+        if (statement.includes('INSERT INTO inventory_operations')) return { recordset: [] };
+        if (statement.includes('FROM lab_requests WITH (UPDLOCK)')) return { recordset: [request] };
+        if (statement.includes('FROM lab_items i WITH (UPDLOCK)')) return { recordset: [{ kind: 'consumable', restricted: false, expiry: null, balance }] };
+        if (statement.includes('UPDATE lab_requests') || statement.includes('INSERT INTO lab_movements') || statement.includes('INSERT INTO lab_requests')) return { recordset: [] };
         throw new Error('unexpected ' + statement);
     });
     const service = createInventoryService({ beginTransaction, clock: () => TODAY });
@@ -97,23 +98,23 @@ test('lab requests follow pending → approved → issued and cannot overdraw st
     await assert.rejects(service.save(labAttendant, 'laboratory', { operation: op(), action: 'issue', request: '11' }), { statusCode: 409, message: /Only 3 in stock/ });
     balance = 10;
     await service.save(labAttendant, 'laboratory', { operation: op(), action: 'issue', request: '11' });
-    const move = log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_movements'));
+    const move = log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_movements'));
     assert.deepEqual([move.params.delta, move.params.actor_type], [-5, 'auxiliary']);
     await assert.rejects(service.save(teacher, 'requests', { operation: op(), action: 'receive', item: '2', quantity: '1' }), { statusCode: 403 });
     await service.save(teacher, 'requests', { operation: op(), action: 'request', item: '2', quantity: '2', needed: '2026-11-20', purpose: 'Form 4 titration' });
-    const req = log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_requests'));
+    const req = log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_requests'));
     assert.deepEqual([req.params.actor_type, req.params.actor, req.params.qty], ['teacher', 7, 2]);
 });
 
 // A stand-in lab with one request and one item whose fields the test can change between calls.
 function labFixture(state) {
     return fakeTransactions((statement, params) => {
-        if (statement.includes('INSERT dbo.inventory_operations')) return { recordset: [] };
-        if (statement.includes('FROM dbo.lab_requests WITH(UPDLOCK)')) return { recordset: [state.request] };
-        if (statement.includes('FROM dbo.lab_items i WITH(UPDLOCK)')) return { recordset: [{ name: 'Item', kind: state.kind, restricted: false, expiry: null, balance: state.balance }] };
-        if (statement.includes('SELECT COUNT(*) n FROM dbo.lab_requests')) return { recordset: [{ n: state.overdue || 0 }] };
-        if (statement.includes('FROM dbo.classes WHERE')) return { recordset: [{ id: params.class }] };
-        if (/UPDATE dbo\.lab_requests|INSERT dbo\.lab_movements|INSERT dbo\.lab_requests|INSERT dbo\.lab_items/.test(statement)) return { recordset: [] };
+        if (statement.includes('INSERT INTO inventory_operations')) return { recordset: [] };
+        if (statement.includes('FROM lab_requests WITH (UPDLOCK)')) return { recordset: [state.request] };
+        if (statement.includes('FROM lab_items i WITH (UPDLOCK)')) return { recordset: [{ name: 'Item', kind: state.kind, restricted: false, expiry: null, balance: state.balance }] };
+        if (statement.includes('SELECT COUNT(*) AS n FROM lab_requests')) return { recordset: [{ n: state.overdue || 0 }] };
+        if (statement.includes('FROM classes WHERE')) return { recordset: [{ id: params.class }] };
+        if (/UPDATE lab_requests|INSERT INTO lab_movements|INSERT INTO lab_requests|INSERT INTO lab_items/.test(statement)) return { recordset: [] };
         throw new Error('unexpected ' + statement);
     });
 }
@@ -128,13 +129,13 @@ test('equipment requests need a return date and are blocked while the teacher ha
     await assert.rejects(ask({ returnBy: '2027-01-30' }), { statusCode: 422, message: /30 days/ });
     await assert.rejects(ask({ needed: '2026-11-10', returnBy: '2026-11-18' }), { statusCode: 422, message: /from today/ });
     await ask({ returnBy: '2026-11-19' });
-    const insert = log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_requests'));
+    const insert = log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_requests'));
     assert.deepEqual([insert.params.returnBy, insert.params.class, insert.params.qty], ['2026-11-19', 5, 4]);
     state.overdue = 1;
     await assert.rejects(ask({ returnBy: '2026-11-19' }), { statusCode: 409, message: /past their return date/ });
     state.kind = 'reagent';
     await ask({ quantity: '250', returnBy: '' });
-    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_requests')).params.returnBy, null, 'reagents need no return date');
+    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_requests')).params.returnBy, null, 'reagents need no return date');
 });
 
 test('equipment check-in accounts for every unit: partial returns stay open, losses need a note and close as damaged', async () => {
@@ -148,16 +149,16 @@ test('equipment check-in accounts for every unit: partial returns stay open, los
     await assert.rejects(checkIn({ good: '1.5' }), { statusCode: 422, message: /whole units/ });
 
     await checkIn({ good: '6' });
-    let update = log.at(-1).statements.find(s => s.statement.includes('UPDATE dbo.lab_requests'));
+    let update = log.at(-1).statements.find(s => s.statement.includes('UPDATE lab_requests'));
     assert.doesNotMatch(update.statement, /status=@status/, 'a partial return keeps the request open');
-    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_movements')).params.delta, 6, 'good units go back on the shelf');
+    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_movements')).params.delta, 6, 'good units go back on the shelf');
 
     state.request = { ...state.request, returned_qty: 6 };
     await checkIn({ good: '3', missing: '1', note: 'One thermometer not returned by the class' });
-    update = log.at(-1).statements.find(s => s.statement.includes('UPDATE dbo.lab_requests'));
+    update = log.at(-1).statements.find(s => s.statement.includes('UPDATE lab_requests'));
     assert.match(update.statement, /status=@status/);
     assert.equal(update.params.status, 'damaged');
-    const moves = log.at(-1).statements.filter(s => s.statement.includes('INSERT dbo.lab_movements')).map(s => [s.params.action, s.params.delta]);
+    const moves = log.at(-1).statements.filter(s => s.statement.includes('INSERT INTO lab_movements')).map(s => [s.params.action, s.params.delta]);
     assert.deepEqual(moves, [['return', 3], ['lost', 0]]);
     await assert.rejects(service.save(labAttendant, 'laboratory', { operation: op(), action: 'consume', request: '11' }), { statusCode: 422, message: /checked in/ });
 });
@@ -170,15 +171,15 @@ test('consumables close with use recorded; stock counts and disposals carry a re
     await assert.rejects(lab({ action: 'return', request: '12', good: '1' }), { statusCode: 422, message: /Record use/ });
     await assert.rejects(lab({ action: 'consume', request: '12', unused: '201' }), { statusCode: 422 });
     await lab({ action: 'consume', request: '12', unused: '50' });
-    assert.deepEqual(['consume', 50, '150 used'], (s => [s.params.action, s.params.delta, s.params.note])(log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_movements'))));
+    assert.deepEqual(['consume', 50, '150 used'], (s => [s.params.action, s.params.delta, s.params.note])(log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_movements'))));
 
     await assert.rejects(lab({ action: 'adjust', item: '3', counted: '500', reason: 'count' }), { statusCode: 422, message: /matches/ });
     await assert.rejects(lab({ action: 'adjust', item: '3', counted: '480', reason: '' }), { statusCode: 422 });
     await lab({ action: 'adjust', item: '3', counted: '480', reason: 'Termly stock count' });
-    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_movements')).params.delta, -20);
+    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_movements')).params.delta, -20);
     await assert.rejects(lab({ action: 'dispose', item: '3', quantity: '600', reason: 'expired' }), { statusCode: 409 });
     await lab({ action: 'dispose', item: '3', quantity: '100', reason: 'Expired batch' });
-    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_movements')).params.delta, -100);
+    assert.equal(log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_movements')).params.delta, -100);
     await assert.rejects(service.save(teacher, 'requests', { operation: op(), action: 'dispose', item: '3', quantity: '1', reason: 'x' }), { statusCode: 403 });
 });
 
@@ -189,7 +190,7 @@ test('items belong to a subject laboratory and carry a hazard class', async () =
     await assert.rejects(add({ subject: 'Mathematics' }), { statusCode: 422 });
     await assert.rejects(add({ hazard: 'spicy' }), { statusCode: 422 });
     await add();
-    const insert = log.at(-1).statements.find(s => s.statement.includes('INSERT dbo.lab_items'));
+    const insert = log.at(-1).statements.find(s => s.statement.includes('INSERT INTO lab_items'));
     assert.deepEqual([insert.params.category, insert.params.hazard], ['Chemistry', 'corrosive']);
 });
 
