@@ -20,16 +20,16 @@ function normalizePhone(raw) {
 // Columns returned by create (never the password hash).
 const CREATED = ['id', '"firstName"', '"middleName"', '"lastName"', 'matricule', 'section', '"dateOfBirth"', 'sex', '"yearOfEnrollment"', 'role',
     '"academicYearId"', '"currentClassLevel"', '"isWithdrawn"', 'promoted', 'address', '"placeOfBirth"', '"regionOfOrigin"', 'division',
-    '"parentName"', '"parentPhone"', '"parentPhone2"', '"medicalStatus"', '"createdAt"'];
+    '"parentName"', '"parentPhone"', '"parentPhone2"', '"medicalStatus"', 'photo', '"createdAt"'];
 
 const StudentModel = {
     _safeColumns: `s.id, s."firstName", s."middleName", s."lastName", s.matricule, s.section, s.role,
                    s."dateOfBirth", s.sex, s."yearOfEnrollment",
                    s."academicYearId", s."currentClassLevel", s."isWithdrawn", s.promoted,
                    s.address, s."placeOfBirth", s."regionOfOrigin", s.division,
-                   s."parentName", s."parentPhone", s."parentPhone2", s."medicalStatus", s."createdAt", s.school_id`,
+                   s."parentName", s."parentPhone", s."parentPhone2", s."medicalStatus", s.photo, s."createdAt", s.school_id`,
 
-    async create({ firstName, middleName, lastName, matricule, password, section, dateOfBirth, sex, yearOfEnrollment, academicYearId, currentClassLevel, address, placeOfBirth, regionOfOrigin, division, parentName, parentPhone, parentPhone2, medicalStatus }) {
+    async create({ firstName, middleName, lastName, matricule, password, section, dateOfBirth, sex, yearOfEnrollment, academicYearId, currentClassLevel, address, placeOfBirth, regionOfOrigin, division, parentName, parentPhone, parentPhone2, medicalStatus, photo }) {
         await poolConnect;
         const hashedPassword = await bcrypt.hash(password, SALT_ROUNDS);
         const result = await pool.request()
@@ -52,13 +52,14 @@ const StudentModel = {
             .input('parentPhone', sql.NVarChar(15), normalizePhone(parentPhone))
             .input('parentPhone2', sql.NVarChar(15), normalizePhone(parentPhone2))
             .input('medicalStatus', sql.NVarChar(200), medicalStatus || null)
+            .input('photo', sql.NVarChar(200), photo || null)
             .query(insertReturning(
                 `INSERT INTO students ("firstName", "middleName", "lastName", matricule, password, section, "dateOfBirth", sex, "yearOfEnrollment",
-                    "academicYearId", "currentClassLevel", address, "placeOfBirth", "regionOfOrigin", division, "parentName", "parentPhone", "parentPhone2", "medicalStatus")`,
+                    "academicYearId", "currentClassLevel", address, "placeOfBirth", "regionOfOrigin", division, "parentName", "parentPhone", "parentPhone2", "medicalStatus", photo)`,
                 `VALUES (@firstName, @middleName, @lastName, @matricule, @password, @section,
                         @dateOfBirth, @sex, @yearOfEnrollment, @academicYearId, @currentClassLevel,
                         @address, @placeOfBirth, @regionOfOrigin, @division,
-                        @parentName, @parentPhone, @parentPhone2, @medicalStatus)`,
+                        @parentName, @parentPhone, @parentPhone2, @medicalStatus, @photo)`,
                 CREATED));
         return result.recordset[0];
     },
@@ -348,6 +349,21 @@ const StudentModel = {
     },
 
     // A student's marks, fees and enrolments cascade on hard delete; withdrawal keeps the record.
+    // Sets (or, with null, removes) the pupil's photo; returns the previous one so its file can be deleted.
+    // undefined when the pupil does not exist in this school.
+    // Filtered on the current school as well as by row-level security.
+    async setPhoto(id, photo) {
+        await poolConnect;
+        const school = require('../../utils/tenant').optionalSchoolId();
+        const scope = school === null ? '' : ' AND school_id = @school';
+        const current = (await pool.request().input('id', sql.Int, id).input('school', sql.Int, school)
+            .query(`SELECT photo FROM students WHERE id = @id${scope}`)).recordset[0];
+        if (!current) return undefined;
+        await pool.request().input('id', sql.Int, id).input('school', sql.Int, school).input('photo', sql.NVarChar(200), photo || null)
+            .query(`UPDATE students SET photo = @photo WHERE id = @id${scope}`);
+        return current.photo || null;
+    },
+
     async remove(id) {
         await poolConnect;
         await pool.request()

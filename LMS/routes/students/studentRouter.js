@@ -9,6 +9,8 @@ const {
     getMyScoresCtrl,
     singleStudentCtrl,
     adminUpdateStudentCtrl,
+    setStudentPhotoCtrl,
+    removeStudentPhotoCtrl,
     deleteStudentCtrl,
 } = require('../../controllers/students/studentCtrl');
 const {
@@ -42,6 +44,9 @@ studentRouter.post('/promote/:classId', isLogin, promoteClassCtrl);
 // admin gets / updates / deletes a single student
 studentRouter.get('/:id', isLogin, singleStudentCtrl);
 studentRouter.put('/:id', isLogin, ...uploadSingle('photo', { category: 'image', subDir: 'photos' }), adminUpdateStudentCtrl);
+// pupil photo: set or replace (multipart field "photo"), or remove
+studentRouter.put('/:id/photo', isLogin, ...uploadSingle('photo', { category: 'image', subDir: 'photos' }), setStudentPhotoCtrl);
+studentRouter.delete('/:id/photo', isLogin, removeStudentPhotoCtrl);
 studentRouter.delete('/:id', isLogin, deleteStudentCtrl);
 
 module.exports = studentRouter;

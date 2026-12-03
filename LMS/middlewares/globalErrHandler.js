@@ -3,6 +3,13 @@ const { wantsErrorPage, renderErrorPage } = require('../utils/pageError');
 
 function globalErrHandler(err, req, res, next) {
     if (res.headersSent) return next(err);
+    // Upload limits (multer): a clear answer instead of "unexpected error".
+    if (err && err.name === 'MulterError') {
+        err.statusCode = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+        err.message = err.code === 'LIMIT_FILE_SIZE' ? 'The file is too large (at most 5 MB).'
+            : err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE' ? 'Send one file in the expected field.'
+            : 'The upload could not be read.';
+    }
     const statusCode = Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode <= 599
         ? err.statusCode : 500;
     // Unexpected driver/parser messages may contain SQL or submitted secrets.

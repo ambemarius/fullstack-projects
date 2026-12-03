@@ -69,6 +69,54 @@
     }
   }
 
+  // ===== Pupil photo =====
+  // Saved in its own request after the pupil's details (PUT/DELETE /students/:id/photo), so the details stay JSON.
+  const PHOTO_MAX = 5 * 1024 * 1024;
+  const photoInput = document.getElementById('sPhoto');
+  const photoPreview = document.getElementById('sPhotoPreview');
+  const photoRemove = document.getElementById('sPhotoRemove');
+  const photoRemoveRow = document.getElementById('sPhotoRemoveRow');
+  let previewUrl = null;
+
+  function showPhoto(src, removable) {
+    if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+    if (photoPreview) { photoPreview.hidden = !src; if (src) photoPreview.src = src; else photoPreview.removeAttribute('src'); }
+    if (photoRemoveRow) photoRemoveRow.hidden = !removable;
+    if (photoRemove) photoRemove.checked = false;
+  }
+
+  photoInput?.addEventListener('change', () => {
+    const file = photoInput.files[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { toast('The photo must be a JPEG, PNG or WebP image.'); photoInput.value = ''; return; }
+    if (file.size > PHOTO_MAX) { toast('The photo is too large (at most 5 MB).'); photoInput.value = ''; return; }
+    const removable = !photoRemoveRow?.hidden;
+    showPhoto(null, removable);
+    previewUrl = URL.createObjectURL(file);
+    photoPreview.src = previewUrl;
+    photoPreview.hidden = false;
+  });
+  photoRemove?.addEventListener('change', () => { if (photoRemove.checked && photoInput) photoInput.value = ''; });
+
+  // Returns an error message, or null when the photo was saved (or nothing had to change).
+  async function savePhoto(studentId) {
+    const file = photoInput?.files[0];
+    if (file) {
+      const form = new FormData();
+      form.append('photo', file);
+      const token = typeof getToken === 'function' ? getToken() : null;
+      const res = await fetch(`/api/v1/students/${encodeURIComponent(studentId)}/photo`, { method: 'PUT', body: form, headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      if (res.ok) return null;
+      const body = await res.json().catch(() => ({}));
+      return body.message || 'The photo could not be saved.';
+    }
+    if (photoRemove?.checked) {
+      const { ok, data } = await api(`/students/${studentId}/photo`, { method: 'DELETE' });
+      return ok ? null : (data.message || 'The photo could not be removed.');
+    }
+    return null;
+  }
+
   // ===== Submit form (Create / Update) =====
   document.getElementById('studentForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -107,8 +155,9 @@
     });
 
     if (ok) {
-      msg.textContent = editId ? 'Student updated successfully!' : 'Student registered successfully!';
-      msg.className = 'msg ok';
+      const photoError = await savePhoto(editId || data.data?.id);
+      msg.textContent = (editId ? 'Student updated successfully!' : 'Student registered successfully!') + (photoError ? ` But the photo was not saved: ${photoError}` : '');
+      msg.className = photoError ? 'msg error' : 'msg ok';
       resetStudentForm();
       loadStudentTable();
       loadStats();
@@ -124,6 +173,7 @@
     document.getElementById('studentHeaderBar').textContent = 'Register New Student';
     document.getElementById('studentSubmitBtn').textContent = 'Register Student';
     document.getElementById('sPassword').required = true;
+    showPhoto(null, false);
     showStudentFinance(null);
   }
 
@@ -221,6 +271,8 @@
     document.getElementById('sParentPhone').value = s.parentPhone || '';
     document.getElementById('sParentPhone2').value = s.parentPhone2 || '';
     document.getElementById('sMedicalStatus').value = s.medicalStatus || '';
+    if (photoInput) photoInput.value = '';
+    showPhoto(s.photo || null, Boolean(s.photo));
 
     showStudentFinance(s.id);
   }

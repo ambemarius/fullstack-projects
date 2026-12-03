@@ -122,7 +122,14 @@
                 <div class="reg-row-3">
                   <label >Matricule <input id="sMatricule" placeholder="e.g. STU-OO1-OO1" required /></label>
                   <label>Password <input id="sPassword" type="password" required /></label>
-                  <label>&nbsp;</label>
+                  <div class="reg-photo-field">
+                    <label for="sPhoto">Photo <span class="muted">(JPEG, PNG or WebP, at most 5 MB)</span></label>
+                    <div class="reg-photo-row">
+                      <img id="sPhotoPreview" class="reg-photo-preview" alt="Pupil photo" hidden />
+                      <input id="sPhoto" type="file" accept="image/jpeg,image/png,image/webp" />
+                    </div>
+                    <label class="reg-photo-remove" id="sPhotoRemoveRow" hidden><input type="checkbox" id="sPhotoRemove" /> Remove the photo</label>
+                  </div>
                 </div>
                 <!-- Parent / Guardian section -->
                 <div class="reg-section-divider">Parent / Guardian Information</div>

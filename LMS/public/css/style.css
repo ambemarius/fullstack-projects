@@ -2196,3 +2196,13 @@ header.topbar .notify-btn { background: rgba(255,255,255,.12); border-color: rgb
 .lms-ui .cp-card { width: min(480px, 100%); }
 .lms-ui .cp-card form { display: grid; gap: 14px; margin-top: 12px; }
 .lms-ui .cp-card label { display: grid; gap: 6px; font-weight: 600; }
+
+/* pupil photo on the registration form */
+.reg-photo-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 12px; }
+.reg-photo-field > label { font-weight: 600; color: var(--primary); }
+.reg-photo-field .muted { font-weight: 400; }
+.reg-photo-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.reg-photo-row input[type="file"] { min-width: 0; flex: 1; font-size: 12px; padding: 4px; border: 1px solid #8b9f92; border-radius: 4px; background: #fff; }
+.reg-photo-preview { width: 48px; height: 56px; object-fit: cover; border: 1px solid #8b9f92; border-radius: 4px; flex: none; }
+.reg-photo-remove { display: flex; align-items: center; gap: 6px; font-weight: 400; color: inherit; }
+.reg-photo-remove input { width: auto; }

@@ -67,4 +67,26 @@ function resolveUploadPath(name) {
     return resolved.startsWith(UPLOAD_DIR + path.sep) ? resolved : null;
 }
 
-module.exports = { uploadSingle, uploadMultiple, getPublicUrl, resolveUploadPath, UPLOAD_DIR };
+// The browser's declared type and the extension can both be faked: check the first bytes of an image upload.
+// JPEG FF D8 FF, PNG 89 50 4E 47 0D 0A 1A 0A, WebP "RIFF" .... "WEBP".
+function isRealImage(filePath) {
+    let head = Buffer.alloc(0);
+    try {
+        const fd = fs.openSync(filePath, 'r');
+        try { head = Buffer.alloc(12); head = head.subarray(0, fs.readSync(fd, head, 0, 12, 0)); } finally { fs.closeSync(fd); }
+    } catch { return false; }
+    const ascii = (from, to) => head.subarray(from, to).toString('latin1');
+    return (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)
+        || head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        || (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP');
+}
+
+// Deletes an uploaded file from its stored address ("/files/<name>" or "<name>"); anything outside UPLOAD_DIR is ignored.
+function removeUpload(stored) {
+    if (!stored) return false;
+    const file = resolveUploadPath(path.basename(String(stored).replace(/\\/g, '/')));
+    if (!file) return false;
+    try { fs.rmSync(file, { force: true }); return true; } catch { return false; }
+}
+
+module.exports = { uploadSingle, uploadMultiple, getPublicUrl, resolveUploadPath, isRealImage, removeUpload, UPLOAD_DIR };

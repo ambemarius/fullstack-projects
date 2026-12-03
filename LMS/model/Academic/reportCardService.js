@@ -249,7 +249,7 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
     }
     // Students currently in the class who are not withdrawn (and not recorded against another year).
     async function classStudents(classId, yearId) {
-        return (await read(`SELECT id, matricule, "firstName", "middleName", "lastName", "dateOfBirth", address, "parentName"
+        return (await read(`SELECT id, matricule, "firstName", "middleName", "lastName", "dateOfBirth", address, "parentName", photo
             FROM students WHERE "currentClassLevel" = @class AND "isWithdrawn" = @no AND ("academicYearId" IS NULL OR "academicYearId" = @year)
             ORDER BY "lastName", "firstName", id`, { class: [sql.Int, classId], year: [sql.Int, yearId], no: [sql.Bit, false] })).recordset
             .map(st => ({ ...st, dateOfBirth: toIso(st.dateOfBirth) }));
@@ -381,7 +381,7 @@ function createReportCardService({ read = defaultRead, beginTransaction = defaul
 
         const engineStudents = students.map(s => ({
             id: String(s.id), matricule: s.matricule || '', full_name: fullName(s), date_of_birth: toIso(s.dateOfBirth),
-            photo: null, parent_address: s.address || s.parentName || '', is_repeater: Boolean(records.get(s.id)?.is_repeater),
+            photo: s.photo || null, parent_address: s.address || s.parentName || '', is_repeater: Boolean(records.get(s.id)?.is_repeater),
         }));
         const discipline = {}, councilRemarks = {}, owing = {};
         for (const s of students) {

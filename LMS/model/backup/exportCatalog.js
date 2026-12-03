@@ -31,6 +31,7 @@ const SECRET_COLUMN = /^password$|_hash$|token|secret|csrf/i;
 // Columns that name an uploaded file (in UPLOAD_DIR). A column whose name looks like a file and is not listed here
 // stops the export, so a new upload field is not forgotten.
 const FILE_COLUMNS = {
+    students: ['photo'],
     teachers: ['matriculeFile'],
     report_card_settings: ['logo_file', 'signature_file'],
 };
@@ -87,12 +88,12 @@ const SHEETS = [
         name: 'Students', file: 'students.csv', needs: ['students'],
         header: ['Matricule', 'Last name', 'First name', 'Middle name', 'Sex', 'Date of birth', 'Place of birth', 'Section', 'Class',
             'Year of enrolment', 'Withdrawn', 'Parent / guardian', 'Parent phone', 'Parent phone 2', 'Address', 'Region of origin', 'Division',
-            'Medical notes', 'Registered on'],
+            'Medical notes', 'Photo file', 'Registered on'],
         rows: ({ t, l, when }) => [...t.students]
             .sort(compare(s => l.classes.get(s.currentClassLevel)?.rank ?? null, s => l.studentClass(s.id), s => s.lastName, s => s.firstName))
             .map(s => [s.matricule, s.lastName, s.firstName, s.middleName, s.sex, s.dateOfBirth, s.placeOfBirth, s.section, l.studentClass(s.id),
                 s.yearOfEnrollment, yesNo(s.isWithdrawn), s.parentName, s.parentPhone, s.parentPhone2, s.address, s.regionOfOrigin, s.division,
-                s.medicalStatus, when(s.createdAt)]),
+                s.medicalStatus, s.photo ? `files/${String(s.photo).split('/').pop()}` : null, when(s.createdAt)]),
     },
     {
         name: 'Staff', file: 'staff.csv', needs: ['teachers'],
